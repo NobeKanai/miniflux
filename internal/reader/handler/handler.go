@@ -218,17 +218,13 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		return locale.NewLocalizedErrorWrapper(ErrFeedNotFound, "error.feed_not_found")
 	}
 
-	weeklyEntryCount := 0
-	if config.Opts.PollingScheduler() == model.SchedulerEntryFrequency {
-		var weeklyCountErr error
-		weeklyEntryCount, weeklyCountErr = store.WeeklyFeedEntryCount(userID, feedID)
-		if weeklyCountErr != nil {
-			return locale.NewLocalizedErrorWrapper(weeklyCountErr, "error.database_error", weeklyCountErr)
-		}
-	}
-
+	isEntryFrequencyScheduler := config.Opts.PollingScheduler() == model.SchedulerEntryFrequency
 	originalFeed.CheckedNow()
-	originalFeed.ScheduleNextCheck(weeklyEntryCount, time.Duration(0))
+	if isEntryFrequencyScheduler {
+		originalFeed.NextCheckAt = time.Now()
+	} else {
+		originalFeed.ScheduleNextCheck(0, time.Duration(0))
+	}
 
 	requestBuilder := fetcher.NewRequestBuilder().
 		WithUsernameAndPassword(originalFeed.Username, originalFeed.Password).
@@ -254,7 +250,17 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 
 	if responseHandler.IsRateLimited() {
 		retryDelay := responseHandler.ParseRetryDelay()
-		calculatedNextCheckInterval := originalFeed.ScheduleNextCheck(weeklyEntryCount, retryDelay)
+		var calculatedNextCheckInterval time.Duration
+		if isEntryFrequencyScheduler {
+			calculatedNextCheckInterval = retryDelay
+			if calculatedNextCheckInterval <= 0 {
+				calculatedNextCheckInterval = config.Opts.SchedulerEntryFrequencyMinInterval()
+			}
+			calculatedNextCheckInterval = min(calculatedNextCheckInterval, config.Opts.SchedulerEntryFrequencyMaxInterval())
+			originalFeed.NextCheckAt = time.Now().Add(calculatedNextCheckInterval)
+		} else {
+			calculatedNextCheckInterval = originalFeed.ScheduleNextCheck(0, retryDelay)
+		}
 
 		slog.Warn("Feed is rate limited",
 			slog.String("feed_url", urllib.RedactedURL(originalFeed.FeedURL)),
@@ -303,14 +309,22 @@ func RefreshFeed(store *storage.Storage, userID, feedID int64, forceRefresh bool
 		}
 
 		// Use the RSS TTL value, or the Cache-Control or Expires HTTP headers if available.
-		// Otherwise, we use the default value from the configuration (min interval parameter).
+		// Otherwise, for round_robin we use the configured min interval, and for our probabilistic
+		// entry_frequency scheduler we leave NextCheckAt at now() so probabilistic polling applies.
 		feedTTLValue := updatedFeed.TTL
 		cacheControlMaxAgeValue := responseHandler.CacheControlMaxAge()
 		expiresValue := responseHandler.Expires()
 		refreshDelay := max(feedTTLValue, cacheControlMaxAgeValue, expiresValue)
 
-		// Set the next check at with updated arguments.
-		calculatedNextCheckInterval := originalFeed.ScheduleNextCheck(weeklyEntryCount, refreshDelay)
+		var calculatedNextCheckInterval time.Duration
+		if isEntryFrequencyScheduler {
+			if refreshDelay > 0 {
+				calculatedNextCheckInterval = min(refreshDelay, config.Opts.SchedulerEntryFrequencyMaxInterval())
+				originalFeed.NextCheckAt = time.Now().Add(calculatedNextCheckInterval)
+			}
+		} else {
+			calculatedNextCheckInterval = originalFeed.ScheduleNextCheck(0, refreshDelay)
+		}
 
 		slog.Debug("Updated next check date",
 			slog.Int64("user_id", userID),

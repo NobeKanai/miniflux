@@ -1122,6 +1122,19 @@ func TestPollingSchedulerOptionParsing(t *testing.T) {
 	if configParser.options.PollingScheduler() != "entry_frequency" {
 		t.Fatalf("Expected POLLING_SCHEDULER to be 'entry_frequency'")
 	}
+
+	if configParser.options.PollingFrequency().Minutes() != 15 {
+		t.Fatalf("Expected POLLING_FREQUENCY to default to 15 minutes for entry_frequency, got %v", configParser.options.PollingFrequency())
+	}
+
+	explicitParser := NewConfigParser()
+	if err := explicitParser.parseLines([]string{"POLLING_SCHEDULER=entry_frequency", "POLLING_FREQUENCY=30"}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+
+	if explicitParser.options.PollingFrequency().Minutes() != 30 {
+		t.Fatalf("Expected explicit POLLING_FREQUENCY=30 to be preserved, got %v", explicitParser.options.PollingFrequency())
+	}
 }
 
 func TestPortOptionParsing(t *testing.T) {

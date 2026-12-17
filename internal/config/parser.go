@@ -19,7 +19,8 @@ import (
 )
 
 type configParser struct {
-	options *configOptions
+	options             *configOptions
+	pollingFrequencySet bool
 }
 
 func NewConfigParser() *configParser {
@@ -65,7 +66,6 @@ func (c *configOptions) Validate() error {
 	if c.AuthProxyHeader() != "" && len(c.TrustedReverseProxyNetworks()) == 0 {
 		return errors.New("TRUSTED_REVERSE_PROXY_NETWORKS must be configured when AUTH_PROXY_HEADER is used")
 	}
-
 	if (c.CertFile() != "") != (c.CertKeyFile() != "") {
 		return errors.New("CERT_FILE and KEY_FILE must both be provided")
 	}
@@ -141,6 +141,12 @@ func (cp *configParser) postParsing() error {
 		cp.options.options["LISTEN_ADDR"].rawValue = ":" + cp.options.Port()
 	}
 
+	// Default POLLING_FREQUENCY to 15 minutes for the probabilistic entry_frequency scheduler unless explicitly configured.
+	if cp.options.PollingScheduler() == "entry_frequency" && !cp.pollingFrequencySet {
+		cp.options.options["POLLING_FREQUENCY"].parsedDuration = 15 * time.Minute
+		cp.options.options["POLLING_FREQUENCY"].rawValue = "15"
+	}
+
 	return nil
 }
 
@@ -152,6 +158,9 @@ func (cp *configParser) parseLines(lines []string) error {
 		}
 
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if key == "POLLING_FREQUENCY" {
+			cp.pollingFrequencySet = true
+		}
 		if err := cp.parseLine(key, value); err != nil {
 			return err
 		}
