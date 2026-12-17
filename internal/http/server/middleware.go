@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright The Miniflux Authors. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-package httpd // import "miniflux.app/v2/internal/http/server"
+package server // import "miniflux.app/v2/internal/http/server"
 
 import (
 	"context"
@@ -15,12 +15,15 @@ import (
 
 func middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		clientIP := request.FindClientIP(r)
+		remoteIP := request.FindRemoteIP(r)
+		trustedNetworks := config.Opts.TrustedReverseProxyNetworks()
+		isTrustedProxyClientIP := request.IsTrustedIP(remoteIP, trustedNetworks)
+		clientIP := request.FindClientIP(r, isTrustedProxyClientIP, trustedNetworks)
 		ctx := r.Context()
 		ctx = context.WithValue(ctx, request.ClientIPContextKey, clientIP)
 
-		if r.Header.Get("X-Forwarded-Proto") == "https" {
-			config.Opts.HTTPS = true
+		if isTrustedProxyClientIP && r.Header.Get("X-Forwarded-Proto") == "https" {
+			config.Opts.SetHTTPSValue(true)
 		}
 
 		t1 := time.Now()
@@ -29,14 +32,14 @@ func middleware(next http.Handler) http.Handler {
 				slog.String("client_ip", clientIP),
 				slog.Group("request",
 					slog.String("method", r.Method),
-					slog.String("uri", r.RequestURI),
+					slog.String("uri", r.URL.Path),
 					slog.String("protocol", r.Proto),
 					slog.Duration("execution_time", time.Since(t1)),
 				),
 			)
 		}()
 
-		if config.Opts.HTTPS && config.Opts.HasHSTS() {
+		if config.Opts.HTTPS() && config.Opts.HasHSTS() {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000")
 		}
 

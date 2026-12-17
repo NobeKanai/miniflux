@@ -6,35 +6,25 @@ package ui // import "miniflux.app/v2/internal/ui"
 import (
 	"net/http"
 
-	"miniflux.app/v2/internal/config"
-	"miniflux.app/v2/internal/http/cookie"
 	"miniflux.app/v2/internal/http/request"
-	"miniflux.app/v2/internal/http/response/html"
-	"miniflux.app/v2/internal/http/route"
-	"miniflux.app/v2/internal/ui/session"
+	"miniflux.app/v2/internal/http/response"
 )
 
 func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
-	sess := session.New(h.store, request.SessionID(r))
 	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	sess.SetLanguage(user.Language)
-	sess.SetTheme(user.Theme)
-
-	if err := h.store.RemoveUserSessionByToken(user.ID, request.UserSessionToken(r)); err != nil {
-		html.ServerError(w, r, err)
-		return
+	if s := request.WebSession(r); s != nil {
+		if err := h.store.RemoveUserWebSession(user.ID, s.ID); err != nil {
+			response.HTMLServerError(w, r, err)
+			return
+		}
 	}
 
-	http.SetCookie(w, cookie.Expired(
-		cookie.CookieUserSessionID,
-		config.Opts.HTTPS,
-		config.Opts.BasePath(),
-	))
+	setPreferencesCookie(w, user.Language, user.Theme)
 
-	html.Redirect(w, r, route.Path(h.router, "login"))
+	response.HTMLRedirect(w, r, h.routePath("/"))
 }

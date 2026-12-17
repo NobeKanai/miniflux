@@ -1,54 +1,67 @@
 Miniflux 2
 ==========
 
-Miniflux is a minimalist and opinionated feed reader:
+Miniflux is a minimalist and [opinionated](https://miniflux.app/opinionated.html) feed reader.
+It's simple, fast, lightweight, and easy to install.
 
-- Written in Go (Golang)
-- Works only with Postgresql
-- Doesn't use any ORM
-- Doesn't use any complicated framework
-- Use only modern vanilla Javascript (ES6 and Fetch API)
-- Single binary compiled statically without dependency
-- The number of features is voluntarily limited
+Website: <https://miniflux.app>
 
-It's simple, fast, lightweight and super easy to install.
+<a href="https://miniflux.app/screenshots.html">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://miniflux.app/images/overview-dark.png">
+    <img src="https://miniflux.app/images/overview.png" alt="Miniflux">
+  </picture>
+</a>
 
-Official website: <https://miniflux.app>
+Features
+--------
+
+- Supports RSS, Atom, and JSON Feed. Imports and exports OPML.
+- Removes pixel trackers and tracking parameters. Blocks external JavaScript.
+- Fetches the full content of articles, with custom scraper and rewrite rules.
+- Filters articles with regex rules.
+- Keyboard shortcuts, touch gestures, and a responsive interface. No mobile app needed.
+- 25+ integrations with third-party services, webhooks, and a REST API.
+- Works with mobile apps that support the Fever or Google Reader API.
+- Authentication with passwords, passkeys, OAuth2, OpenID Connect, or a reverse proxy.
+- Single Go binary. Only PostgreSQL is required.
+- Available in 24 languages.
+
+See the [full list of features](https://miniflux.app/features.html).
+
+Try It
+------
+
+```bash
+curl -O https://raw.githubusercontent.com/miniflux/v2/main/contrib/docker-compose/basic.yml
+docker compose -f basic.yml up -d
+```
+
+Open <http://localhost> and log in with `admin` / `test123`.
+
+For a real installation, read the [installation instructions](https://miniflux.app/docs/installation.html). Miniflux is available as a Docker image, Debian and RPM packages, and precompiled binaries.
 
 Documentation
 -------------
 
-The Miniflux documentation is available here: <https://miniflux.app/docs/> ([Man page](https://miniflux.app/miniflux.1.html))
+- [Installation](https://miniflux.app/docs/installation.html)
+- [Configuration](docs/configuration.md)
+- [Command line usage](docs/cli.md)
+- [Filter, rewrite, and scraper rules](docs/rules.md)
+- [Webhooks](docs/webhooks.md)
+- [Upgrade](https://miniflux.app/docs/upgrade.html)
+- [API](https://miniflux.app/docs/api.html)
+- [All documentation](https://miniflux.app/docs/)
 
-- [Opinionated?](https://miniflux.app/opinionated.html)
-- [Features](https://miniflux.app/features.html)
-- [Requirements](https://miniflux.app/docs/requirements.html)
-- [Installation Instructions](https://miniflux.app/docs/installation.html)
-- [Upgrading to a New Version](https://miniflux.app/docs/upgrade.html)
-- [Configuration](https://miniflux.app/docs/configuration.html)
-- [Command Line Usage](https://miniflux.app/docs/cli.html)
-- [User Interface Usage](https://miniflux.app/docs/ui.html)
-- [Keyboard Shortcuts](https://miniflux.app/docs/keyboard_shortcuts.html)
-- [Integration with External Services](https://miniflux.app/docs/services.html)
-- [Rewrite and Scraper Rules](https://miniflux.app/docs/rules.html)
-- [API Reference](https://miniflux.app/docs/api.html)
-- [Development](https://miniflux.app/docs/development.html)
-- [Internationalization](https://miniflux.app/docs/i18n.html)
-- [Frequently Asked Questions](https://miniflux.app/faq.html)
+Contributing
+------------
 
-Screenshots
------------
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Translations are documented in [internal/locale/README.md](internal/locale/README.md).
+To report a security vulnerability, see [SECURITY.md](SECURITY.md).
 
-Default theme:
-
-![Default theme](https://miniflux.app/images/overview.png)
-
-Dark theme when using keyboard navigation:
-
-![Dark theme](https://miniflux.app/images/item-selection-black-theme.png)
-
-Credits
+License
 -------
 
-- Authors: Frédéric Guillot - [List of contributors](https://github.com/miniflux/v2/graphs/contributors)
-- Distributed under Apache 2.0 License
+- Authors: Frédéric Guillot and [contributors](https://github.com/miniflux/v2/graphs/contributors)
+- Distributed under the Apache 2.0 License

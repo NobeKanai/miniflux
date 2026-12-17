@@ -8,16 +8,19 @@
 {{ end }}
 
 {{ define "content"}}
+{{ if .createdAPIKey }}
+<div role="alert" class="alert alert-success">
+    <p>{{ t "page.api_keys.token_shown_once" }}</p>
+    <p><strong>{{ .createdAPIKey.Description }}</strong> = <code>{{ .createdAPIKey.Token }}</code></p>
+</div>
+{{ end }}
+
 {{ if .apiKeys }}
 {{ range .apiKeys }}
     <table>
     <tr>
         <th class="column-25">{{ t "page.api_keys.table.description" }}</th>
         <td>{{ .Description }}</td>
-    </tr>
-    <tr>
-        <th>{{ t "page.api_keys.table.token" }}</th>
-        <td>{{ .Token }}</td>
     </tr>
     <tr>
         <th>{{ t "page.api_keys.table.last_used_at" }}</th>
@@ -44,7 +47,7 @@
                 data-label-yes="{{ t "confirm.yes" }}"
                 data-label-no="{{ t "confirm.no" }}"
                 data-label-loading="{{ t "confirm.loading" }}"
-                data-url="{{ route "removeAPIKey" "keyID" .ID }}">{{ t "action.remove" }}</a>
+                data-url="{{ routePath "/keys/%d/delete" .ID }}">{{ t "action.remove" }}</a>
         </td>
     </tr>
     </table>
@@ -68,7 +71,7 @@
 </div>
 
 <p>
-    <a href="{{ route "createAPIKey" }}" class="button button-primary">{{ t "menu.create_api_key" }}</a>
+    <a href="{{ routePath "/keys/create" }}" class="button button-primary">{{ t "menu.create_api_key" }}</a>
 </p>
 
 {{ end }}

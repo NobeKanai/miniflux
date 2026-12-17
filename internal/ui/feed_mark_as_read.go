@@ -7,30 +7,23 @@ import (
 	"net/http"
 
 	"miniflux.app/v2/internal/http/request"
-	"miniflux.app/v2/internal/http/response/html"
-	"miniflux.app/v2/internal/http/route"
+	"miniflux.app/v2/internal/http/response"
 )
 
 func (h *handler) markFeedAsRead(w http.ResponseWriter, r *http.Request) {
 	feedID := request.RouteInt64Param(r, "feedID")
 	userID := request.UserID(r)
 
-	feed, err := h.store.FeedByID(userID, feedID)
-
+	checkedAt, err := h.store.CheckedAt(userID, feedID)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLNotFound(w, r)
 		return
 	}
 
-	if feed == nil {
-		html.NotFound(w, r)
+	if err = h.store.MarkFeedAsRead(userID, feedID, checkedAt); err != nil {
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	if err = h.store.MarkFeedAsRead(userID, feedID, feed.CheckedAt); err != nil {
-		html.ServerError(w, r, err)
-		return
-	}
-
-	html.Redirect(w, r, route.Path(h.router, "feeds"))
+	response.HTMLRedirect(w, r, h.routePath("/feeds"))
 }

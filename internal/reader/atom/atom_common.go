@@ -4,6 +4,8 @@
 package atom // import "miniflux.app/v2/internal/reader/atom"
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -30,21 +32,11 @@ func (a *AtomPerson) PersonName() string {
 	return strings.TrimSpace(a.Email)
 }
 
-type AtomPersons []*AtomPerson
+type atomPersons []*AtomPerson
 
-func (a AtomPersons) PersonNames() []string {
-	var names []string
-	authorNamesMap := make(map[string]bool)
-
-	for _, person := range a {
-		personName := person.PersonName()
-		if _, ok := authorNamesMap[personName]; !ok {
-			names = append(names, personName)
-			authorNamesMap[personName] = true
-		}
-	}
-
-	return names
+// personNames returns sorted and deduplicated author names.
+func (a atomPersons) personNames() []string {
+	return makeSorted((*AtomPerson).PersonName, a)
 }
 
 // Specs: https://datatracker.ietf.org/doc/html/rfc4287#section-4.2.7
@@ -56,9 +48,9 @@ type AtomLink struct {
 	Title  string `xml:"title,attr"`
 }
 
-type AtomLinks []*AtomLink
+type atomLinks []*AtomLink
 
-func (a AtomLinks) OriginalLink() string {
+func (a atomLinks) originalLink() string {
 	for _, link := range a {
 		if strings.EqualFold(link.Rel, "alternate") {
 			return strings.TrimSpace(link.Href)
@@ -72,7 +64,7 @@ func (a AtomLinks) OriginalLink() string {
 	return ""
 }
 
-func (a AtomLinks) firstLinkWithRelation(relation string) string {
+func (a atomLinks) firstLinkWithRelation(relation string) string {
 	for _, link := range a {
 		if strings.EqualFold(link.Rel, relation) {
 			return strings.TrimSpace(link.Href)
@@ -82,7 +74,7 @@ func (a AtomLinks) firstLinkWithRelation(relation string) string {
 	return ""
 }
 
-func (a AtomLinks) firstLinkWithRelationAndType(relation string, contentTypes ...string) string {
+func (a atomLinks) firstLinkWithRelationAndType(relation string, contentTypes ...string) string {
 	for _, link := range a {
 		if strings.EqualFold(link.Rel, relation) {
 			for _, contentType := range contentTypes {
@@ -96,8 +88,8 @@ func (a AtomLinks) firstLinkWithRelationAndType(relation string, contentTypes ..
 	return ""
 }
 
-func (a AtomLinks) findAllLinksWithRelation(relation string) []*AtomLink {
-	var links []*AtomLink
+func (a atomLinks) findAllLinksWithRelation(relation string) []*AtomLink {
+	links := make([]*AtomLink, 0, len(a))
 
 	for _, link := range a {
 		if strings.EqualFold(link.Rel, relation) {
@@ -116,7 +108,7 @@ func (a AtomLinks) findAllLinksWithRelation(relation string) []*AtomLink {
 // meaning to the content (if any) of this element.
 //
 // Specs: https://datatracker.ietf.org/doc/html/rfc4287#section-4.2.2
-type AtomCategory struct {
+type atomCategory struct {
 	// The "term" attribute is a string that identifies the category to
 	// which the entry or feed belongs. Category elements MUST have a
 	// "term" attribute.
@@ -134,22 +126,45 @@ type AtomCategory struct {
 	Label string `xml:"label,attr"`
 }
 
-type AtomCategories []AtomCategory
-
-func (ac AtomCategories) CategoryNames() []string {
-	var categories []string
-
-	for _, category := range ac {
-		label := strings.TrimSpace(category.Label)
-		if label != "" {
-			categories = append(categories, label)
-		} else {
-			term := strings.TrimSpace(category.Term)
-			if term != "" {
-				categories = append(categories, term)
-			}
-		}
+func (ac atomCategory) name() string {
+	name := strings.TrimSpace(ac.Label)
+	if name != "" {
+		return name
 	}
 
-	return categories
+	name = strings.TrimSpace(ac.Term)
+	if name != "" {
+		return name
+	}
+
+	return ""
+}
+
+type atomCategories []atomCategory
+
+// CategoryNames returns sorted and deduplicated category names.
+func (ac atomCategories) CategoryNames() []string {
+	return makeSorted(atomCategory.name, ac)
+}
+
+func makeSorted[I any, O cmp.Ordered](fn func(I) O, values []I) []O {
+	var zero O
+
+	sorted := make([]O, 0, len(values))
+	for _, in := range values {
+		out := fn(in)
+		if out == zero {
+			continue
+		}
+
+		where, found := slices.BinarySearch(sorted, out)
+		if found {
+			continue
+		}
+
+		// Insert sorted to avoid duplicates.
+		sorted = slices.Insert(sorted, where, out)
+	}
+
+	return sorted
 }

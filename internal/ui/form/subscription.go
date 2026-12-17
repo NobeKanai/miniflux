@@ -8,27 +8,31 @@ import (
 	"strconv"
 
 	"miniflux.app/v2/internal/locale"
+	"miniflux.app/v2/internal/urllib"
 	"miniflux.app/v2/internal/validator"
 )
 
 // SubscriptionForm represents the subscription form.
 type SubscriptionForm struct {
-	URL                         string
 	CategoryID                  int64
-	Crawler                     bool
-	FetchViaProxy               bool
-	AllowSelfSignedCertificates bool
-	ApplyFilterToContent        bool
+	URL                         string
 	UserAgent                   string
 	Cookie                      string
 	Username                    string
 	Password                    string
 	ScraperRules                string
 	RewriteRules                string
+	UrlRewriteRules             string
 	BlocklistRules              string
 	KeeplistRules               string
-	UrlRewriteRules             string
+	BlockFilterEntryRules       string
+	KeepFilterEntryRules        string
+	ProxyURL                    string
 	DisableHTTP2                bool
+	Crawler                     bool
+	IgnoreEntryUpdates          bool
+	FetchViaProxy               bool
+	AllowSelfSignedCertificates bool
 }
 
 // Validate makes sure the form values locale.are valid.
@@ -37,7 +41,7 @@ func (s *SubscriptionForm) Validate() *locale.LocalizedError {
 		return locale.NewLocalizedError("error.feed_mandatory_fields")
 	}
 
-	if !validator.IsValidURL(s.URL) {
+	if !urllib.IsAbsoluteURL(s.URL) {
 		return locale.NewLocalizedError("error.invalid_feed_url")
 	}
 
@@ -49,8 +53,32 @@ func (s *SubscriptionForm) Validate() *locale.LocalizedError {
 		return locale.NewLocalizedError("error.feed_invalid_keeplist_rule")
 	}
 
-	if !validator.IsValidRegex(s.UrlRewriteRules) {
+	if !validator.IsValidURLRewriteRules(s.UrlRewriteRules) {
 		return locale.NewLocalizedError("error.feed_invalid_urlrewrite_rule")
+	}
+
+	if err := validator.IsValidRewriteRules(s.RewriteRules); err != nil {
+		return err
+	}
+
+	if err := validator.IsValidScraperRules(s.ScraperRules); err != nil {
+		return err
+	}
+
+	if s.ProxyURL != "" && !urllib.IsValidProxyURL(s.ProxyURL) {
+		return locale.NewLocalizedError("error.invalid_feed_proxy_url")
+	}
+
+	if s.BlockFilterEntryRules != "" {
+		if err := validator.IsValidFilterRules(s.BlockFilterEntryRules, "block"); err != nil {
+			return err
+		}
+	}
+
+	if s.KeepFilterEntryRules != "" {
+		if err := validator.IsValidFilterRules(s.KeepFilterEntryRules, "keep"); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -67,8 +95,8 @@ func NewSubscriptionForm(r *http.Request) *SubscriptionForm {
 		URL:                         r.FormValue("url"),
 		CategoryID:                  int64(categoryID),
 		Crawler:                     r.FormValue("crawler") == "1",
+		IgnoreEntryUpdates:          r.FormValue("ignore_entry_updates") == "1",
 		AllowSelfSignedCertificates: r.FormValue("allow_self_signed_certificates") == "1",
-		ApplyFilterToContent:        r.FormValue("apply_filter_to_content") == "1",
 		FetchViaProxy:               r.FormValue("fetch_via_proxy") == "1",
 		UserAgent:                   r.FormValue("user_agent"),
 		Cookie:                      r.FormValue("cookie"),
@@ -76,9 +104,12 @@ func NewSubscriptionForm(r *http.Request) *SubscriptionForm {
 		Password:                    r.FormValue("feed_password"),
 		ScraperRules:                r.FormValue("scraper_rules"),
 		RewriteRules:                r.FormValue("rewrite_rules"),
+		UrlRewriteRules:             r.FormValue("urlrewrite_rules"),
 		BlocklistRules:              r.FormValue("blocklist_rules"),
 		KeeplistRules:               r.FormValue("keeplist_rules"),
-		UrlRewriteRules:             r.FormValue("urlrewrite_rules"),
+		KeepFilterEntryRules:        r.FormValue("keep_filter_entry_rules"),
+		BlockFilterEntryRules:       r.FormValue("block_filter_entry_rules"),
 		DisableHTTP2:                r.FormValue("disable_http2") == "1",
+		ProxyURL:                    r.FormValue("proxy_url"),
 	}
 }

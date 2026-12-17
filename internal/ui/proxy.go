@@ -9,15 +9,21 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
+	"strconv"
+	"strings"
 	"time"
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/crypto"
 	"miniflux.app/v2/internal/http/request"
 	"miniflux.app/v2/internal/http/response"
-	"miniflux.app/v2/internal/http/response/html"
+
+	"miniflux.app/v2/internal/reader/fetcher"
+	"miniflux.app/v2/internal/reader/rewrite"
 )
 
 func (h *handler) mediaProxy(w http.ResponseWriter, r *http.Request) {
@@ -27,22 +33,22 @@ func (h *handler) mediaProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	encodedDigest := request.RouteStringParam(r, "encodedDigest")
 	encodedURL := request.RouteStringParam(r, "encodedURL")
 	if encodedURL == "" {
-		html.BadRequest(w, r, errors.New("no URL provided"))
+		response.HTMLBadRequest(w, r, errors.New("no URL provided"))
 		return
 	}
 
+	encodedDigest := request.RouteStringParam(r, "encodedDigest")
 	decodedDigest, err := base64.URLEncoding.DecodeString(encodedDigest)
 	if err != nil {
-		html.BadRequest(w, r, errors.New("unable to decode this digest"))
+		response.HTMLBadRequest(w, r, errors.New("unable to decode this digest"))
 		return
 	}
 
 	decodedURL, err := base64.URLEncoding.DecodeString(encodedURL)
 	if err != nil {
-		html.BadRequest(w, r, errors.New("unable to decode this URL"))
+		response.HTMLBadRequest(w, r, errors.New("unable to decode this URL"))
 		return
 	}
 
@@ -51,61 +57,66 @@ func (h *handler) mediaProxy(w http.ResponseWriter, r *http.Request) {
 	expectedMAC := mac.Sum(nil)
 
 	if !hmac.Equal(decodedDigest, expectedMAC) {
-		html.Forbidden(w, r)
+		response.HTMLForbidden(w, r)
 		return
 	}
 
-	u, err := url.Parse(string(decodedURL))
+	parsedMediaURL, err := url.Parse(string(decodedURL))
 	if err != nil {
-		html.BadRequest(w, r, errors.New("invalid URL provided"))
+		response.HTMLBadRequest(w, r, errors.New("invalid URL provided"))
 		return
 	}
 
-	if u.Scheme != "http" && u.Scheme != "https" {
-		html.BadRequest(w, r, errors.New("invalid URL provided"))
+	if parsedMediaURL.Scheme != "http" && parsedMediaURL.Scheme != "https" {
+		response.HTMLBadRequest(w, r, errors.New("invalid URL provided"))
 		return
 	}
 
-	if u.Host == "" {
-		html.BadRequest(w, r, errors.New("invalid URL provided"))
+	if parsedMediaURL.Host == "" {
+		response.HTMLBadRequest(w, r, errors.New("invalid URL provided"))
 		return
 	}
 
-	if !u.IsAbs() {
-		html.BadRequest(w, r, errors.New("invalid URL provided"))
+	if !parsedMediaURL.IsAbs() {
+		response.HTMLBadRequest(w, r, errors.New("invalid URL provided"))
 		return
 	}
 
 	mediaURL := string(decodedURL)
+
 	slog.Debug("MediaProxy: Fetching remote resource",
 		slog.String("media_url", mediaURL),
 	)
 
-	req, err := http.NewRequest("GET", mediaURL, nil)
-	if err != nil {
-		html.ServerError(w, r, err)
-		return
+	// The media's feed is unknown here, so MEDIA_PROXY_HTTP_CLIENT_PROXY replaces "Fetch via proxy".
+	requestBuilder := fetcher.NewRequestBuilder().
+		WithTimeout(config.Opts.MediaProxyHTTPClientTimeout()).
+		WithCustomApplicationProxyURL(config.Opts.MediaProxyHTTPClientProxyURL()).
+		UseCustomApplicationProxyURL(true).
+		WithoutCompression() // Disable compression for the media proxy requests (not implemented).
+
+	if referer := rewrite.GetRefererForURL(mediaURL); referer != "" {
+		requestBuilder = requestBuilder.WithHeader("Referer", referer)
 	}
 
-	// Note: User-Agent HTTP header is omitted to avoid being blocked by bot protection mechanisms.
-	req.Header.Add("Connection", "close")
-
-	forwardedRequestHeader := []string{"Range", "Accept", "Accept-Encoding"}
+	forwardedRequestHeader := [...]string{"Range", "Accept", "Accept-Encoding", "User-Agent"}
 	for _, requestHeaderName := range forwardedRequestHeader {
 		if r.Header.Get(requestHeaderName) != "" {
-			req.Header.Add(requestHeaderName, r.Header.Get(requestHeaderName))
+			requestBuilder = requestBuilder.WithHeader(requestHeaderName, r.Header.Get(requestHeaderName))
 		}
 	}
 
-	clt := &http.Client{
-		Transport: &http.Transport{
-			IdleConnTimeout: time.Duration(config.Opts.MediaProxyHTTPClientTimeout()) * time.Second,
-		},
-		Timeout: time.Duration(config.Opts.MediaProxyHTTPClientTimeout()) * time.Second,
-	}
-
-	resp, err := clt.Do(req)
+	resp, err := requestBuilder.ExecuteRequest(mediaURL)
 	if err != nil {
+		if errors.Is(err, fetcher.ErrPrivateNetworkHost) || errors.Is(err, fetcher.ErrHostnameResolution) {
+			slog.Warn("MediaProxy: Refused remote resource",
+				slog.String("media_url", mediaURL),
+				slog.Any("error", err),
+			)
+			response.HTMLForbidden(w, r)
+			return
+		}
+
 		slog.Error("MediaProxy: Unable to initialize HTTP client",
 			slog.String("media_url", mediaURL),
 			slog.Any("error", err),
@@ -120,7 +131,7 @@ func (h *handler) mediaProxy(w http.ResponseWriter, r *http.Request) {
 			slog.String("media_url", mediaURL),
 			slog.Int("status_code", resp.StatusCode),
 		)
-		html.RequestedRangeNotSatisfiable(w, r, resp.Header.Get("Content-Range"))
+		response.HTMLRequestedRangeNotSatisfiable(w, r, resp.Header.Get("Content-Range"))
 		return
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
@@ -128,24 +139,61 @@ func (h *handler) mediaProxy(w http.ResponseWriter, r *http.Request) {
 			slog.String("media_url", mediaURL),
 			slog.Int("status_code", resp.StatusCode),
 		)
-		html.NotFound(w, r)
+
+		// Forward the status code from the origin.
+		http.Error(w, "Origin status code is "+strconv.Itoa(resp.StatusCode), resp.StatusCode)
 		return
 	}
 
 	etag := crypto.HashFromBytes(decodedURL)
 
-	response.New(w, r).WithCaching(etag, 72*time.Hour, func(b *response.Builder) {
+	contentType := resp.Header.Get("Content-Type")
+	isInline := isInlineMediaType(contentType)
+	if !isInline {
+		slog.Debug("MediaProxy: Forcing download for non-media content type",
+			slog.String("media_url", mediaURL),
+			slog.String("content_type", contentType),
+		)
+		contentType = "application/octet-stream"
+	}
+
+	filename := path.Base(parsedMediaURL.Path)
+	if filename == "." || filename == "/" {
+		filename = ""
+	}
+
+	response.NewBuilder(w, r).WithCaching(etag, 72*time.Hour, func(b *response.Builder) {
 		b.WithStatus(resp.StatusCode)
-		b.WithHeader("Content-Security-Policy", `default-src 'self'`)
-		b.WithHeader("Content-Type", resp.Header.Get("Content-Type"))
-		forwardedResponseHeader := []string{"Content-Encoding", "Content-Type", "Content-Length", "Accept-Ranges", "Content-Range"}
+		b.WithHeader("Content-Security-Policy", response.ContentSecurityPolicyForUntrustedContent)
+		b.WithHeader("Content-Type", contentType)
+
+		switch {
+		case !isInline:
+			b.WithAttachment(filename)
+		case filename != "":
+			b.WithInline(filename)
+		}
+
+		forwardedResponseHeader := [...]string{"Content-Encoding", "Content-Length", "Accept-Ranges", "Content-Range"}
 		for _, responseHeaderName := range forwardedResponseHeader {
 			if resp.Header.Get(responseHeaderName) != "" {
 				b.WithHeader(responseHeaderName, resp.Header.Get(responseHeaderName))
 			}
 		}
-		b.WithBody(resp.Body)
+		b.WithBodyAsReader(resp.Body)
 		b.WithoutCompression()
 		b.Write()
 	})
+}
+
+// isInlineMediaType reports whether the Content-Type is an image, audio or video type safe to render inline.
+func isInlineMediaType(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+
+	return strings.HasPrefix(mediaType, "image/") ||
+		strings.HasPrefix(mediaType, "audio/") ||
+		strings.HasPrefix(mediaType, "video/")
 }

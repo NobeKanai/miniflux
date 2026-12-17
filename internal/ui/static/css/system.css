@@ -61,10 +61,6 @@
     --panel-border-color: #ddd;
     --panel-color: #333;
 
-    --modal-background: #f0f0f0;
-    --modal-color: #333;
-    --modal-box-shadow: 2px 0 5px 0 #ccc;
-
     --pagination-link-color: #333;
     --pagination-border-color: #ddd;
 
@@ -96,6 +92,7 @@
     --entry-content-code-border-color: #ddd;
     --entry-content-quote-color: #666;
     --entry-content-abbr-border-color: #999;
+    --entry-content-aside-border-color: #D3D3D3;
     --entry-enclosure-border-color: #333;
 
     --parsing-error-color: #333;
@@ -218,6 +215,7 @@ html {
         --entry-content-code-border-color: #888;
         --entry-content-quote-color: #777;
         --entry-content-abbr-border-color: #777;
+        --entry-content-aside-border-color: #777;
         --entry-enclosure-border-color: #333;
 
         --parsing-error-color: #eee;

@@ -6,10 +6,10 @@
     <nav aria-label="{{ .feed.Title }} {{ t "menu.title" }}">
         <ul>
             <li>
-                <a href="{{ route "feeds" }}">{{ icon "feeds" }}{{ t "menu.feeds" }}</a>
+                <a href="{{ routePath "/feeds" }}">{{ icon "feeds" }}{{ t "menu.feeds" }}</a>
             </li>
             <li>
-                <a href="{{ route "feedEntries" "feedID" .feed.ID }}">{{ icon "entries" }}{{ t "menu.feed_entries" }}</a>
+                <a href="{{ routePath "/feed/%d/entries" .feed.ID }}">{{ icon "entries" }}{{ t "menu.feed_entries" }}</a>
             </li>
             <li>
                 <a href="#"
@@ -18,8 +18,8 @@
                     data-label-yes="{{ t "confirm.yes" }}"
                     data-label-no="{{ t "confirm.no" }}"
                     data-label-loading="{{ t "confirm.loading" }}"
-                    data-url="{{ route "refreshFeed" "feedID" .feed.ID }}?forceRefresh=true"
-                    data-no-action-url="{{ route "refreshFeed" "feedID" .feed.ID }}?forceRefresh=false">{{ icon "refresh" }}{{ t "menu.refresh_feed" }}</a>
+                    data-url="{{ routePath "/feed/%d/refresh" .feed.ID }}?forceRefresh=true"
+                    data-no-action-url="{{ routePath "/feed/%d/refresh" .feed.ID }}?forceRefresh=false">{{ icon "refresh" }}{{ t "menu.refresh_feed" }}</a>
             </li>
         </ul>
     </nav>
@@ -37,7 +37,7 @@
     </div>
     {{ end }}
 
-    <form action="{{ route "updateFeed" "feedID" .feed.ID }}" method="post" autocomplete="off">
+    <form action="{{ routePath "/feed/%d/update" .feed.ID }}" method="post" autocomplete="off">
         <input type="hidden" name="csrf" value="{{ .csrf }}">
 
         {{ if .errorMessage }}
@@ -62,6 +62,9 @@
 
             <label for="form-feed-url">{{ t "form.feed.label.feed_url" }}</label>
             <input type="url" name="feed_url" id="form-feed-url" placeholder="https://domain.tld/" value="{{ .form.FeedURL }}" spellcheck="false" required>
+
+            <label for="form-description">{{ t "form.feed.label.description" }}</label>
+            <textarea name="description" id="form-description" cols="40" rows="10" >{{ .form.Description }}</textarea>
 
             {{ if not .form.CategoryHidden }}
             <label><input type="checkbox" name="hide_globally" value="1"{{ if .form.HideGlobally }} checked{{ end }}> {{ t "form.feed.label.hide_globally" }}</label>
@@ -94,10 +97,14 @@
             <label for="form-user-agent">{{ t "form.feed.label.user_agent" }}</label>
             <input type="text" name="user_agent" id="form-user-agent" placeholder="{{ .defaultUserAgent }}" value="{{ .form.UserAgent }}" spellcheck="false">
 
+            <label for="form-proxy-url">{{ t "form.feed.label.proxy_url" }}</label>
+            <input type="url" name="proxy_url" id="form-proxy-url" value="{{ .form.ProxyURL }}" spellcheck="false">
+
             <label for="form-cookie">{{ t "form.feed.label.cookie" }}</label>
             <input type="text" name="cookie" id="form-cookie" value="{{ .form.Cookie }}" spellcheck="false">
 
             <label><input type="checkbox" name="crawler" value="1" {{ if .form.Crawler }}checked{{ end }}> {{ t "form.feed.label.crawler" }}</label>
+            <label><input type="checkbox" name="ignore_entry_updates" value="1" {{ if .form.IgnoreEntryUpdates }}checked{{ end }}> {{ t "form.feed.label.ignore_entry_updates" }}</label>
             <label><input type="checkbox" name="ignore_http_cache" value="1" {{ if .form.IgnoreHTTPCache }}checked{{ end }}> {{ t "form.feed.label.ignore_http_cache" }}</label>
             <label><input type="checkbox" name="allow_self_signed_certificates" value="1" {{ if .form.AllowSelfSignedCertificates }}checked{{ end }}> {{ t "form.feed.label.allow_self_signed_certificates" }}</label>
             <label><input type="checkbox" name="disable_http2" value="1" {{ if .form.DisableHTTP2 }}checked{{ end }}> {{ t "form.feed.label.disable_http2" }}</label>
@@ -118,56 +125,77 @@
                     {{ t "form.feed.label.scraper_rules" }}
                 </label>
                 &nbsp;
-                <a href="https://miniflux.app/docs/rules.html#scraper-rules" target="_blank">
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#scraper-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.scraper_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
                     {{ icon "external-link" }}
                 </a>
             </div>
-            <input type="text" name="scraper_rules" id="form-scraper-rules" value="{{ .form.ScraperRules }}" spellcheck="false">
+            <textarea name="scraper_rules" id="form-scraper-rules" class="code-input code-input-autogrow" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">{{ .form.ScraperRules }}</textarea>
 
             <div class="form-label-row">
                 <label for="form-rewrite-rules">
                     {{ t "form.feed.label.rewrite_rules" }}
                 </label>
                 &nbsp;
-                <a href="https://miniflux.app/docs/rules.html#rewrite-rules" target="_blank">
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#content-rewrite-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.rewrite_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
                     {{ icon "external-link" }}
                 </a>
             </div>
-            <input type="text" name="rewrite_rules" id="form-rewrite-rules" value="{{ .form.RewriteRules }}" spellcheck="false">
-            <div class="form-label-row">
-                <label for="form-blocklist-rules">
-                    {{ t "form.feed.label.blocklist_rules" }}
-                </label>
-                &nbsp;
-                <a href=" https://miniflux.app/docs/rules.html#filtering-rules" target="_blank">
-                    {{ icon "external-link" }}
-                </a>
-            </div>
-            <input type="text" name="blocklist_rules" id="form-blocklist-rules" value="{{ .form.BlocklistRules }}" spellcheck="false">
-
-            <div class="form-label-row">
-                <label for="form-keeplist-rules">
-                    {{ t "form.feed.label.keeplist_rules" }}
-                </label>
-                &nbsp;
-                <a href=" https://miniflux.app/docs/rules.html#filtering-rules" target="_blank">
-                    {{ icon "external-link" }}
-                </a>
-            </div>
-            <input type="text" name="keeplist_rules" id="form-keeplist-rules" value="{{ .form.KeeplistRules }}" spellcheck="false">
+            <textarea name="rewrite_rules" id="form-rewrite-rules" class="code-input code-input-autogrow" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">{{ .form.RewriteRules }}</textarea>
 
             <div class="form-label-row">
                 <label for="form-urlrewrite-rules">
                     {{ t "form.feed.label.urlrewrite_rules" }}
                 </label>
                 &nbsp;
-                <a href=" https://miniflux.app/docs/rules.html#rewriteurl-rules" target="_blank">
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#url-rewrite-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.urlrewrite_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
                     {{ icon "external-link" }}
                 </a>
             </div>
-            <input type="text" name="urlrewrite_rules" id="form-urlrewrite-rules" value="{{ .form.UrlRewriteRules }}" spellcheck="false">
+            <textarea name="urlrewrite_rules" id="form-urlrewrite-rules" class="code-input code-input-autogrow" rows="2" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">{{ .form.UrlRewriteRules }}</textarea>
 
-            <label><input type="checkbox" name="apply_filter_to_content" value="1" {{ if .form.ApplyFilterToContent }}checked{{ end }}> {{ t "form.feed.label.apply_filter_to_content" }}</label>
+            <div class="form-label-row">
+                <label for="form-blocklist-rules">
+                    {{ t "form.feed.label.blocklist_rules" }}
+                </label>
+                &nbsp;
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#feed-filtering-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.blocklist_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                    {{ icon "external-link" }}
+                </a>
+            </div>
+            <input type="text" name="blocklist_rules" id="form-blocklist-rules" class="code-input" value="{{ .form.BlocklistRules }}" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">
+
+            <div class="form-label-row">
+                <label for="form-keeplist-rules">
+                    {{ t "form.feed.label.keeplist_rules" }}
+                </label>
+                &nbsp;
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#feed-filtering-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.keeplist_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                    {{ icon "external-link" }}
+                </a>
+            </div>
+            <input type="text" name="keeplist_rules" id="form-keeplist-rules" class="code-input" value="{{ .form.KeeplistRules }}" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">
+
+            <div class="form-label-row">
+                <label for="form-block-filter-rules">
+                    {{ t "form.feed.label.block_filter_entry_rules" }}
+                </label>
+                &nbsp;
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#entry-filtering-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.block_filter_entry_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                    {{ icon "external-link" }}
+                </a>
+            </div>
+            <textarea id="form-block-filter-rules" name="block_filter_entry_rules" class="code-input" cols="40" rows="10" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">{{ .form.BlockFilterEntryRules }}</textarea>
+
+            <div class="form-label-row">
+                <label for="form-keep-filter-rules">
+                    {{ t "form.feed.label.keep_filter_entry_rules" }}
+                </label>
+                &nbsp;
+                <a href="https://github.com/miniflux/v2/blob/main/docs/rules.md#entry-filtering-rules" aria-label="{{ t "action.documentation" (t "form.feed.label.keep_filter_entry_rules") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                    {{ icon "external-link" }}
+                </a>
+            </div>
+            <textarea id="form-keep-filter-rules" name="keep_filter_entry_rules" class="code-input" cols="40" rows="10" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off">{{ .form.KeepFilterEntryRules }}</textarea>
 
             <div class="buttons">
                 <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
@@ -177,13 +205,84 @@
         <fieldset>
             <legend>{{ t "form.feed.fieldset.integration" }}</legend>
 
-            <div class="form-label-row">
-                <label for="form-apprise-service-urls">
-                    {{ t "form.feed.label.apprise_service_urls" }}
-                </label>
-                &nbsp;
-            </div>
-            <input type="text" name="apprise_service_urls" id="form-apprise-service-urls" value="{{ .form.AppriseServiceURLs }}" spellcheck="false">
+            <details {{ if .form.AppriseServiceURLs }}open{{ end }}>
+                <summary>Apprise</summary>
+                <div class="form-label-row">
+                    <label for="form-apprise-service-urls">
+                        {{ t "form.feed.label.apprise_service_urls" }}
+                    </label>
+                </div>
+                <input type="text" name="apprise_service_urls" id="form-apprise-service-urls" value="{{ .form.AppriseServiceURLs }}" spellcheck="false" autocomplete="off">
+            </details>
+
+            <details {{ if .form.GotifyEnabled }}open{{ end }}>
+                <summary>Gotify</summary>
+                <label><input type="checkbox" name="gotify_enabled" value="1" {{ if .form.GotifyEnabled }}checked{{ end }}> {{ t "form.feed.label.gotify_activate" }}</label>
+                <div class="form-label-row">
+                    <label for="form-gotify-token">
+                        {{ t "form.feed.label.gotify_token" }}
+                    </label>
+                </div>
+                <input type="text" name="gotify_token" id="form-gotify-token" value="{{ .form.GotifyToken }}" spellcheck="false" autocomplete="off">
+            </details>
+
+            <details {{ if .form.NtfyEnabled }}open{{ end }}>
+                <summary>Ntfy</summary>
+                <label><input type="checkbox" name="ntfy_enabled" value="1" {{ if .form.NtfyEnabled }}checked{{ end }}> {{ t "form.feed.label.ntfy_activate" }}</label>
+                <div class="form-label-row">
+                    <label for="form-ntfy-topic">
+                        {{ t "form.feed.label.ntfy_topic" }}
+                    </label>
+                </div>
+                <input type="text" name="ntfy_topic" id="form-ntfy-topic" value="{{ .form.NtfyTopic }}" spellcheck="false" autocomplete="off">
+                <div class="form-label-row">
+                    <label for="form-ntfy-priority">
+                        {{ t "form.feed.label.ntfy_priority" }}
+                    </label>
+                    &nbsp;
+                    <a href="https://docs.ntfy.sh/publish/#message-priority" aria-label="{{ t "action.documentation" (t "form.feed.label.ntfy_priority") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                        {{ icon "external-link" }}
+                    </a>
+                </div>
+                <select id="form-ntfy-priority" name="ntfy_priority">
+                    <option value="5" {{ if eq .form.NtfyPriority 5 }}selected{{ end }}>5 - {{ t "form.feed.label.ntfy_max_priority" }}</option>
+                    <option value="4" {{ if eq .form.NtfyPriority 4 }}selected{{ end }}>4 - {{ t "form.feed.label.ntfy_high_priority" }}</option>
+                    <option value="3" {{ if eq .form.NtfyPriority 3 }}selected{{ end }}>3 - {{ t "form.feed.label.ntfy_default_priority" }}</option>
+                    <option value="2" {{ if eq .form.NtfyPriority 2 }}selected{{ end }}>2 - {{ t "form.feed.label.ntfy_low_priority" }}</option>
+                    <option value="1" {{ if eq .form.NtfyPriority 1 }}selected{{ end }}>1 - {{ t "form.feed.label.ntfy_min_priority" }}</option>
+                </select>
+            </details>
+
+            <details {{ if .form.PushoverEnabled }}open{{ end }}>
+                <summary>Pushover</summary>
+                <label><input type="checkbox" name="pushover_enabled" value="1" {{ if .form.PushoverEnabled }}checked{{ end }}> {{ t "form.feed.label.pushover_activate" }}</label>
+                <div class="form-label-row">
+                    <label for="form-pushover-priority">
+                        {{ t "form.feed.label.pushover_priority" }}
+                    </label>
+                    &nbsp;
+                    <a href="https://pushover.net/api#priority" aria-label="{{ t "action.documentation" (t "form.feed.label.pushover_priority") }}" {{ if $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                        {{ icon "external-link" }}
+                    </a>
+                </div>
+                <select id="form-pushover-priority" name="pushover_priority">
+                    <option value="2" {{ if eq .form.PushoverPriority 2 }}selected{{ end }}>2 - {{ t "form.feed.label.pushover_max_priority" }}</option>
+                    <option value="1" {{ if eq .form.PushoverPriority 1 }}selected{{ end }}>1 - {{ t "form.feed.label.pushover_high_priority" }}</option>
+                    <option value="0" {{ if eq .form.PushoverPriority 0 }}selected{{ end }}>0 - {{ t "form.feed.label.pushover_default_priority" }}</option>
+                    <option value="-1" {{ if eq .form.PushoverPriority -1 }}selected{{ end }}>-1 - {{ t "form.feed.label.pushover_low_priority" }}</option>
+                    <option value="-2" {{ if eq .form.PushoverPriority -2 }}selected{{ end }}>-2 - {{ t "form.feed.label.pushover_min_priority" }}</option>
+                </select>
+            </details>
+
+            <details {{ if .form.WebhookURL }}open{{ end }}>
+                <summary>Webhook</summary>
+                <div class="form-label-row">
+                    <label for="form-webhook-url">
+                        {{ t "form.feed.label.webhook_url" }}
+                    </label>
+                </div>
+                <input type="url" name="webhook_url" id="form-webhook-url" value="{{ .form.WebhookURL }}" spellcheck="false" autocomplete="off">
+            </details>
 
             <div class="buttons">
                 <button type="submit" class="button button-primary" data-label-loading="{{ t "form.submit.saving" }}">{{ t "action.update" }}</button>
@@ -211,8 +310,8 @@
             data-label-yes="{{ t "confirm.yes" }}"
             data-label-no="{{ t "confirm.no" }}"
             data-label-loading="{{ t "confirm.loading" }}"
-            data-url="{{ route "removeFeed" "feedID" .feed.ID }}"
-            data-redirect-url="{{ route "feeds" }}">{{ t "action.remove_feed" }}</a>
+            data-url="{{ routePath "/feed/%d/remove" .feed.ID }}"
+            data-redirect-url="{{ routePath "/feeds" }}">{{ t "action.remove_feed" }}</a>
     </div>
 {{ end }}
 

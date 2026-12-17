@@ -2,10 +2,39 @@
 
 ## Supported Versions
 
-Only the latest stable version is supported.
+Only the **latest stable release** receives security fixes.
+
+## Before Reporting
+
+- Check that the issue still happens on the latest release and on the `main` branch. Many reports are about issues that are already fixed.
+- Search the [published advisories](https://github.com/miniflux/v2/security/advisories) and the [commit history](https://github.com/miniflux/v2/commits/main).
+- Reproduce the issue on a running Miniflux instance. Reading the code is not enough.
+
+Duplicates and issues already fixed on `main` will be closed without reply.
 
 ## Reporting a Vulnerability
 
-Preferably, [report the vulnerability privately using GitHub](https://github.com/miniflux/v2/security/advisories/new) ([documentation](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability)).
+Use **[GitHub Security Advisories](https://github.com/miniflux/v2/security/advisories/new)** to report vulnerabilities privately.
 
-If you do not want to use GitHub, send an email to `security AT miniflux DOT net` with all the steps to reproduce the problem.
+If you are not familiar with this feature, read the [GitHub documentation](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing/privately-reporting-a-security-vulnerability).
+
+> [!IMPORTANT]
+> GitHub Security Advisories is the only accepted channel.
+> Reports sent by email, or posted in public issues, pull requests, or discussions, will not be considered.
+
+## What to Include
+
+- Affected version and configuration
+- Who can exploit it (anyone, a logged-in user, a feed author) and what they get
+- Steps to reproduce on a running instance, or a proof of concept
+
+One issue per report. Keep it short.
+
+## AI Tools
+
+You can use AI tools, but you are responsible for the report.
+
+- Verify the issue yourself before submitting it. You must be able to explain it.
+- Write the report yourself. Don't paste AI output.
+
+Reports that are vague, speculative, or that cannot be reproduced will be closed without further discussion.

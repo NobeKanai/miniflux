@@ -3,19 +3,30 @@
 
 package opml // import "miniflux.app/v2/internal/reader/opml"
 
-// Subcription represents a feed that will be imported or exported.
-type Subcription struct {
+// subcription represents a feed that will be imported or exported.
+type subcription struct {
 	Title        string
 	SiteURL      string
 	FeedURL      string
 	CategoryName string
-}
+	Description  string
 
-// Equals compare two subscriptions.
-func (s Subcription) Equals(subscription *Subcription) bool {
-	return s.Title == subscription.Title && s.SiteURL == subscription.SiteURL &&
-		s.FeedURL == subscription.FeedURL && s.CategoryName == subscription.CategoryName
+	// Miniflux-specific feed settings
+	ScraperRules                string
+	RewriteRules                string
+	UrlRewriteRules             string
+	BlocklistRules              string
+	KeeplistRules               string
+	BlockFilterEntryRules       string
+	KeepFilterEntryRules        string
+	UserAgent                   string
+	Crawler                     bool
+	IgnoreHTTPCache             bool
+	FetchViaProxy               bool
+	Disabled                    bool
+	NoMediaPlayer               bool
+	HideGlobally                bool
+	AllowSelfSignedCertificates bool
+	DisableHTTP2                bool
+	IgnoreEntryUpdates          bool
 }
-
-// SubcriptionList is a list of subscriptions.
-type SubcriptionList []*Subcription

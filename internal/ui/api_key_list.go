@@ -7,31 +7,37 @@ import (
 	"net/http"
 
 	"miniflux.app/v2/internal/http/request"
-	"miniflux.app/v2/internal/http/response/html"
-	"miniflux.app/v2/internal/ui/session"
+	"miniflux.app/v2/internal/http/response"
+	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/ui/view"
 )
 
 func (h *handler) showAPIKeysPage(w http.ResponseWriter, r *http.Request) {
 	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
+	h.renderAPIKeysPage(w, r, user, nil)
+}
+
+// renderAPIKeysPage lists the user's API keys, with the token of createdAPIKey when it was just created.
+func (h *handler) renderAPIKeysPage(w http.ResponseWriter, r *http.Request, user *model.User, createdAPIKey *model.APIKey) {
 	apiKeys, err := h.store.APIKeys(user.ID)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	sess := session.New(h.store, request.SessionID(r))
-	view := view.New(h.tpl, r, sess)
+	view := view.New(h.tpl, r)
 	view.Set("apiKeys", apiKeys)
+	view.Set("createdAPIKey", createdAPIKey)
 	view.Set("menu", "settings")
 	view.Set("user", user)
-	view.Set("countUnread", h.store.CountUnreadEntries(user.ID))
-	view.Set("countErrorFeeds", h.store.CountUserFeedsWithErrors(user.ID))
+	navMetadata, _ := h.store.GetNavMetadata(user.ID)
+	view.Set("countUnread", navMetadata.CountUnread)
+	view.Set("countErrorFeeds", navMetadata.CountErrorFeeds)
 
-	html.OK(w, r, view.Render("api_keys"))
+	view.HTML(w, r, "api_keys")
 }

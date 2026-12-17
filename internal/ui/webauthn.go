@@ -4,8 +4,8 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
-	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,15 +16,13 @@ import (
 
 	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/crypto"
-	"miniflux.app/v2/internal/http/cookie"
 	"miniflux.app/v2/internal/http/request"
-	"miniflux.app/v2/internal/http/response/html"
-	"miniflux.app/v2/internal/http/response/json"
-	"miniflux.app/v2/internal/http/route"
+	"miniflux.app/v2/internal/http/response"
+
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/ui/form"
-	"miniflux.app/v2/internal/ui/session"
 	"miniflux.app/v2/internal/ui/view"
+	"miniflux.app/v2/internal/urllib"
 )
 
 type WebAuthnUser struct {
@@ -58,224 +56,208 @@ func (u WebAuthnUser) WebAuthnCredentials() []webauthn.Credential {
 }
 
 func newWebAuthn() (*webauthn.WebAuthn, error) {
-	url, err := url.Parse(config.Opts.BaseURL())
+	baseURL, err := url.Parse(config.Opts.BaseURL())
 	if err != nil {
 		return nil, err
 	}
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: "Miniflux",
-		RPID:          url.Hostname(),
-		RPOrigin:      config.Opts.RootURL(),
+		RPID:          baseURL.Hostname(),
+		RPOrigins:     []string{config.Opts.RootURL()},
 	})
 }
 
 func (h *handler) beginRegistration(w http.ResponseWriter, r *http.Request) {
 	web, err := newWebAuthn()
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	uid := request.UserID(r)
-	if uid == 0 {
-		json.Unauthorized(w, r)
-		return
-	}
-	user, err := h.store.UserByID(uid)
+	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
-		json.ServerError(w, r, err)
-		return
-	}
-	var creds []model.WebAuthnCredential
-
-	creds, err = h.store.WebAuthnCredentialsByUserID(user.ID)
-	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
-	credsDescriptors := make([]protocol.CredentialDescriptor, len(creds))
-	for i, cred := range creds {
-		credsDescriptors[i] = cred.Credential.Descriptor()
+	credentials, err := h.store.WebAuthnCredentialsByUserID(user.ID)
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
+
+	credentialDescriptors := make([]protocol.CredentialDescriptor, len(credentials))
+	for i, credential := range credentials {
+		credentialDescriptors[i] = credential.Credential.Descriptor()
 	}
 
 	options, sessionData, err := web.BeginRegistration(
 		WebAuthnUser{
-			user,
-			crypto.GenerateRandomBytes(32),
-			nil,
+			User:    user,
+			AuthnID: crypto.GenerateRandomBytes(32),
 		},
-		webauthn.WithExclusions(credsDescriptors),
+		webauthn.WithExclusions(credentialDescriptors),
+		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 	)
 
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	s := session.New(h.store, request.SessionID(r))
-	s.SetWebAuthnSessionData(&model.WebAuthnSession{SessionData: sessionData})
-	json.OK(w, r, options)
+	request.WebSession(r).SetWebAuthn(sessionData)
+	response.JSON(w, r, options)
 }
 
 func (h *handler) finishRegistration(w http.ResponseWriter, r *http.Request) {
 	web, err := newWebAuthn()
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	uid := request.UserID(r)
-	if uid == 0 {
-		json.Unauthorized(w, r)
-		return
-	}
-	user, err := h.store.UserByID(uid)
+	userID := request.UserID(r)
+	user, err := h.store.UserByID(userID)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	sessionData := request.WebAuthnSessionData(r)
-	webAuthnUser := WebAuthnUser{user, sessionData.UserID, nil}
-	cred, err := web.FinishRegistration(webAuthnUser, *sessionData.SessionData, r)
+	sessionData := request.WebSession(r).ConsumeWebAuthnSession()
+	if sessionData == nil {
+		response.JSONBadRequest(w, r, errors.New("missing webauthn session data"))
+		return
+	}
+	webAuthnUser := WebAuthnUser{User: user, AuthnID: sessionData.UserID}
+	credential, err := web.FinishRegistration(webAuthnUser, *sessionData, r)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
-	err = h.store.AddWebAuthnCredential(uid, sessionData.UserID, cred)
+	err = h.store.AddWebAuthnCredential(userID, sessionData.UserID, credential)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
 	handleEncoded := model.WebAuthnCredential{Handle: sessionData.UserID}.HandleEncoded()
-	redirect := route.Path(h.router, "webauthnRename", "credentialHandle", handleEncoded)
-	json.OK(w, r, map[string]string{"redirect": redirect})
+	redirect := h.routePath("/webauthn/%s/rename", handleEncoded)
+	response.JSON(w, r, map[string]string{"redirect": redirect})
 }
 
 func (h *handler) beginLogin(w http.ResponseWriter, r *http.Request) {
 	web, err := newWebAuthn()
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
-	var user *model.User
-	username := request.QueryStringParam(r, "username", "")
-	if username != "" {
-		user, err = h.store.UserByUsername(username)
-		if err != nil {
-			json.Unauthorized(w, r)
-			return
-		}
+	assertion, sessionData, err := web.BeginDiscoverableLogin()
+	if err != nil {
+		response.JSONServerError(w, r, err)
+		return
 	}
 
-	var assertion *protocol.CredentialAssertion
-	var sessionData *webauthn.SessionData
-	if user != nil {
-		creds, err := h.store.WebAuthnCredentialsByUserID(user.ID)
-		if err != nil {
-			json.ServerError(w, r, err)
-			return
-		}
-		assertion, sessionData, err = web.BeginLogin(WebAuthnUser{user, nil, creds})
-		if err != nil {
-			json.ServerError(w, r, err)
-			return
-		}
-	} else {
-		assertion, sessionData, err = web.BeginDiscoverableLogin()
-		if err != nil {
-			json.ServerError(w, r, err)
-			return
-		}
-	}
-
-	s := session.New(h.store, request.SessionID(r))
-	s.SetWebAuthnSessionData(&model.WebAuthnSession{SessionData: sessionData})
-	json.OK(w, r, assertion)
+	request.WebSession(r).SetWebAuthn(sessionData)
+	response.JSON(w, r, assertion)
 }
 
 func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request) {
 	web, err := newWebAuthn()
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
 	parsedResponse, err := protocol.ParseCredentialRequestResponseBody(r.Body)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	sessionData := request.WebAuthnSessionData(r)
 
-	var user *model.User
-	username := request.QueryStringParam(r, "username", "")
-	if username != "" {
-		user, err = h.store.UserByUsername(username)
-		if err != nil {
-			json.Unauthorized(w, r)
-			return
-		}
+	slog.Debug("WebAuthn: parsed response flags",
+		slog.Bool("user_present", parsedResponse.Response.AuthenticatorData.Flags.HasUserPresent()),
+		slog.Bool("user_verified", parsedResponse.Response.AuthenticatorData.Flags.HasUserVerified()),
+		slog.Bool("has_attested_credential_data", parsedResponse.Response.AuthenticatorData.Flags.HasAttestedCredentialData()),
+		slog.Bool("has_backup_eligible", parsedResponse.Response.AuthenticatorData.Flags.HasBackupEligible()),
+		slog.Bool("has_backup_state", parsedResponse.Response.AuthenticatorData.Flags.HasBackupState()),
+	)
+
+	sessionData := request.WebSession(r).ConsumeWebAuthnSession()
+	if sessionData == nil {
+		response.JSONBadRequest(w, r, errors.New("missing webauthn session data"))
+		return
 	}
 
-	var cred *model.WebAuthnCredential
-	if user != nil {
-		creds, err := h.store.WebAuthnCredentialsByUserID(user.ID)
+	var resolvedUser *model.User
+	var resolvedCredential *model.WebAuthnCredential
+
+	userByHandle := func(rawID, userHandle []byte) (webauthn.User, error) {
+		userID, credential, err := h.store.WebAuthnCredentialByHandle(userHandle)
 		if err != nil {
-			json.ServerError(w, r, err)
-			return
+			return nil, err
 		}
-		sessionData.SessionData.UserID = parsedResponse.Response.UserHandle
-		credCredential, err := web.ValidateLogin(WebAuthnUser{user, parsedResponse.Response.UserHandle, creds}, *sessionData.SessionData, parsedResponse)
+		if userID == 0 || credential == nil {
+			return nil, fmt.Errorf("no user found for handle %x", userHandle)
+		}
+		loadedUser, err := h.store.UserByID(userID)
 		if err != nil {
-			json.Unauthorized(w, r)
-			return
+			return nil, err
+		}
+		if loadedUser == nil {
+			return nil, fmt.Errorf("no user found for handle %x", userHandle)
 		}
 
-		for _, credTest := range creds {
-			if bytes.Equal(credCredential.ID, credTest.Credential.ID) {
-				cred = &credTest
-			}
+		// One-shot backfill for credentials registered before the
+		// backup_eligible column was added: trust the assertion's BE
+		// once, then persist it after successful validation.
+		if !credential.BackupEligibleKnown {
+			credential.Credential.Flags.BackupEligible = parsedResponse.Response.AuthenticatorData.Flags.HasBackupEligible()
 		}
 
-		if cred == nil {
-			json.ServerError(w, r, fmt.Errorf("no matching credential for %v", credCredential))
-			return
-		}
-	} else {
-		userByHandle := func(rawID, userHandle []byte) (webauthn.User, error) {
-			var uid int64
-			uid, cred, err = h.store.WebAuthnCredentialByHandle(userHandle)
-			if err != nil {
-				return nil, err
-			}
-			if uid == 0 {
-				return nil, fmt.Errorf("no user found for handle %x", userHandle)
-			}
-			user, err = h.store.UserByID(uid)
-			if err != nil {
-				return nil, err
-			}
-			if user == nil {
-				return nil, fmt.Errorf("no user found for handle %x", userHandle)
-			}
-			return WebAuthnUser{user, userHandle, []model.WebAuthnCredential{*cred}}, nil
-		}
-
-		_, err = web.ValidateDiscoverableLogin(userByHandle, *sessionData.SessionData, parsedResponse)
-		if err != nil {
-			json.Unauthorized(w, r)
-			return
-		}
+		resolvedUser = loadedUser
+		resolvedCredential = credential
+		return WebAuthnUser{
+			User:        loadedUser,
+			AuthnID:     userHandle,
+			Credentials: []model.WebAuthnCredential{*credential},
+		}, nil
 	}
 
-	sessionToken, _, err := h.store.CreateUserSessionFromUsername(user.Username, r.UserAgent(), request.ClientIP(r))
+	validatedCredential, err := web.ValidateDiscoverableLogin(userByHandle, *sessionData, parsedResponse)
 	if err != nil {
-		json.ServerError(w, r, err)
+		slog.Warn("WebAuthn: ValidateDiscoverableLogin failed",
+			slog.String("client_ip", request.ClientIP(r)),
+			slog.String("user_agent", r.UserAgent()),
+			slog.Any("error", err),
+		)
+		response.JSONUnauthorized(w, r)
 		return
 	}
 
-	h.store.WebAuthnSaveLogin(cred.Handle)
+	user := resolvedUser
+	matchingCredential := resolvedCredential
+
+	if err := h.store.WebAuthnSaveLogin(matchingCredential.Handle, validatedCredential); err != nil {
+		slog.Warn("WebAuthn: unable to persist credential state after login",
+			slog.Int64("user_id", user.ID),
+			slog.Any("error", err),
+		)
+	}
+
+	// Possible sign of authenticator cloning. Don't block login, but log
+	// it and display it on the authentication settings page for the user.
+	// The stored flag is never cleared, so log it only once.
+	if validatedCredential.Authenticator.CloneWarning && !matchingCredential.Credential.Authenticator.CloneWarning {
+		slog.Warn("WebAuthn: signature counter did not increase, the passkey may have been copied",
+			slog.Bool("webauthn_clone_warning", true),
+			slog.String("client_ip", request.ClientIP(r)),
+			slog.String("user_agent", r.UserAgent()),
+			slog.Int64("user_id", user.ID),
+			slog.String("username", user.Username),
+			slog.String("passkey_name", matchingCredential.Name),
+			slog.String("passkey_handle", matchingCredential.HandleEncoded()),
+			slog.Uint64("stored_sign_count", uint64(matchingCredential.Credential.Authenticator.SignCount)),
+			slog.Uint64("received_sign_count", uint64(parsedResponse.Response.AuthenticatorData.Counter)),
+		)
+	}
 
 	slog.Info("User authenticated successfully with webauthn",
 		slog.Bool("authentication_successful", true),
@@ -284,113 +266,136 @@ func (h *handler) finishLogin(w http.ResponseWriter, r *http.Request) {
 		slog.Int64("user_id", user.ID),
 		slog.String("username", user.Username),
 	)
-	h.store.SetLastLogin(user.ID)
+	if err := h.store.SetLastLogin(user.ID); err != nil {
+		slog.Warn("Unable to update last login date",
+			slog.Int64("user_id", user.ID),
+			slog.Any("error", err),
+		)
+	}
 
-	sess := session.New(h.store, request.SessionID(r))
-	sess.SetLanguage(user.Language)
-	sess.SetTheme(user.Theme)
+	if err := authenticateWebSession(w, r, h.store, user); err != nil {
+		response.JSONServerError(w, r, err)
+		return
+	}
 
-	http.SetCookie(w, cookie.New(
-		cookie.CookieUserSessionID,
-		sessionToken,
-		config.Opts.HTTPS,
-		config.Opts.BasePath(),
-	))
-
-	json.NoContent(w, r)
+	redirectURL := request.QueryStringParam(r, "redirect_url", "")
+	if !urllib.IsRelativePath(redirectURL) {
+		redirectURL = h.basePath + "/" + user.DefaultHomePage
+	}
+	response.JSON(w, r, map[string]string{"redirect": redirectURL})
 }
 
 func (h *handler) renameCredential(w http.ResponseWriter, r *http.Request) {
-	sess := session.New(h.store, request.SessionID(r))
-	view := view.New(h.tpl, r, sess)
+	view := view.New(h.tpl, r)
 
 	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
 	credentialHandleEncoded := request.RouteStringParam(r, "credentialHandle")
 	credentialHandle, err := hex.DecodeString(credentialHandleEncoded)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
-	cred_uid, cred, err := h.store.WebAuthnCredentialByHandle(credentialHandle)
+	credUserID, credential, err := h.store.WebAuthnCredentialByHandle(credentialHandle)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	if cred_uid != user.ID {
-		html.Forbidden(w, r)
+	if credUserID != user.ID {
+		response.HTMLForbidden(w, r)
 		return
 	}
 
-	webauthnForm := form.WebauthnForm{Name: cred.Name}
-
-	view.Set("form", webauthnForm)
-	view.Set("cred", cred)
+	view.Set("form", form.WebauthnForm{Name: credential.Name})
+	view.Set("cred", credential)
 	view.Set("menu", "settings")
 	view.Set("user", user)
-	view.Set("countUnread", h.store.CountUnreadEntries(user.ID))
-	view.Set("countErrorFeeds", h.store.CountUserFeedsWithErrors(user.ID))
+	navMetadata, _ := h.store.GetNavMetadata(user.ID)
+	view.Set("countUnread", navMetadata.CountUnread)
+	view.Set("countErrorFeeds", navMetadata.CountErrorFeeds)
 
-	html.OK(w, r, view.Render("webauthn_rename"))
+	view.HTML(w, r, "webauthn_rename")
 }
 
 func (h *handler) saveCredential(w http.ResponseWriter, r *http.Request) {
-	_, err := h.store.UserByID(request.UserID(r))
+	user, err := h.store.UserByID(request.UserID(r))
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
 	credentialHandleEncoded := request.RouteStringParam(r, "credentialHandle")
 	credentialHandle, err := hex.DecodeString(credentialHandleEncoded)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	newName := r.FormValue("name")
-	err = h.store.WebAuthnUpdateName(credentialHandle, newName)
+	credUserID, credential, err := h.store.WebAuthnCredentialByHandle(credentialHandle)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
+		return
+	}
+	if credUserID != user.ID {
+		response.HTMLForbidden(w, r)
 		return
 	}
 
-	html.Redirect(w, r, route.Path(h.router, "settings"))
+	webauthnForm := form.NewWebauthnForm(r)
+	if validationErr := webauthnForm.Validate(); validationErr != nil {
+		v := view.New(h.tpl, r)
+		v.Set("form", webauthnForm)
+		v.Set("cred", credential)
+		v.Set("menu", "settings")
+		v.Set("user", user)
+		v.Set("errorMessage", validationErr.Translate(request.WebSession(r).Language()))
+		navMetadata, _ := h.store.GetNavMetadata(user.ID)
+		v.Set("countUnread", navMetadata.CountUnread)
+		v.Set("countErrorFeeds", navMetadata.CountErrorFeeds)
+		v.HTML(w, r, "webauthn_rename")
+		return
+	}
+
+	rowsAffected, err := h.store.WebAuthnUpdateName(user.ID, credentialHandle, webauthnForm.Name)
+	if err != nil {
+		response.HTMLServerError(w, r, err)
+		return
+	}
+	if rowsAffected == 0 {
+		response.HTMLNotFound(w, r)
+		return
+	}
+
+	response.HTMLRedirect(w, r, h.routePath("/authentication"))
 }
 
 func (h *handler) deleteCredential(w http.ResponseWriter, r *http.Request) {
-	uid := request.UserID(r)
-	if uid == 0 {
-		json.Unauthorized(w, r)
-		return
-	}
-
 	credentialHandleEncoded := request.RouteStringParam(r, "credentialHandle")
 	credentialHandle, err := hex.DecodeString(credentialHandleEncoded)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
-	err = h.store.DeleteCredentialByHandle(uid, []byte(credentialHandle))
+	err = h.store.DeleteCredentialByHandle(request.UserID(r), credentialHandle)
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
 
-	json.NoContent(w, r)
+	response.NoContent(w, r)
 }
 
 func (h *handler) deleteAllCredentials(w http.ResponseWriter, r *http.Request) {
 	err := h.store.DeleteAllWebAuthnCredentialsByUserID(request.UserID(r))
 	if err != nil {
-		json.ServerError(w, r, err)
+		response.JSONServerError(w, r, err)
 		return
 	}
-	json.NoContent(w, r)
+	response.NoContent(w, r)
 }

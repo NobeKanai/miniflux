@@ -4,9 +4,14 @@
 package validator // import "miniflux.app/v2/internal/validator"
 
 import (
+	"strings"
+	"unicode"
+
+	"miniflux.app/v2/internal/config"
 	"miniflux.app/v2/internal/locale"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
+	"miniflux.app/v2/internal/timezone"
 )
 
 // ValidateUserCreationWithPassword validates user creation with a password.
@@ -19,6 +24,10 @@ func ValidateUserCreationWithPassword(store *storage.Storage, request *model.Use
 		return locale.NewLocalizedError("error.user_already_exists")
 	}
 
+	if err := validateUsername(request.Username); err != nil {
+		return err
+	}
+
 	if err := validatePassword(request.Password); err != nil {
 		return err
 	}
@@ -27,16 +36,31 @@ func ValidateUserCreationWithPassword(store *storage.Storage, request *model.Use
 }
 
 // ValidateUserModification validates user modifications.
-func ValidateUserModification(store *storage.Storage, userID int64, changes *model.UserModificationRequest) *locale.LocalizedError {
+func ValidateUserModification(store *storage.Storage, user *model.User, changes *model.UserModificationRequest) *locale.LocalizedError {
 	if changes.Username != nil {
 		if *changes.Username == "" {
 			return locale.NewLocalizedError("error.user_mandatory_fields")
-		} else if store.AnotherUserExists(userID, *changes.Username) {
+		}
+
+		if err := validateUsername(*changes.Username); err != nil {
+			return err
+		}
+
+		// The auth proxy finds the account by username, so a rename would let a user take another person's identity.
+		if config.Opts.AuthProxyHeader() != "" && *changes.Username != user.Username {
+			return locale.NewLocalizedError("error.auth_proxy_username_change")
+		}
+
+		if store.AnotherUserExists(user.ID, *changes.Username) {
 			return locale.NewLocalizedError("error.user_already_exists")
 		}
 	}
 
 	if changes.Password != nil {
+		if config.Opts.DisableLocalAuth() {
+			return locale.NewLocalizedError("error.local_auth_disabled")
+		}
+
 		if err := validatePassword(*changes.Password); err != nil {
 			return err
 		}
@@ -55,19 +79,31 @@ func ValidateUserModification(store *storage.Storage, userID int64, changes *mod
 	}
 
 	if changes.Timezone != nil {
-		if err := validateTimezone(store, *changes.Timezone); err != nil {
+		if err := validateTimezone(*changes.Timezone); err != nil {
 			return err
 		}
 	}
 
 	if changes.EntryDirection != nil {
-		if err := validateEntryDirection(*changes.EntryDirection); err != nil {
+		if err := ValidateDirection(*changes.EntryDirection); err != nil {
+			return locale.NewLocalizedError("error.invalid_entry_direction")
+		}
+	}
+
+	if changes.EntryOrder != nil {
+		if err := validateEntrySortingOrder(*changes.EntryOrder); err != nil {
 			return err
 		}
 	}
 
 	if changes.EntriesPerPage != nil {
 		if err := validateEntriesPerPage(*changes.EntriesPerPage); err != nil {
+			return err
+		}
+	}
+
+	if changes.CategoriesSortingOrder != nil {
+		if err := validateCategoriesSortingOrder(*changes.CategoriesSortingOrder); err != nil {
 			return err
 		}
 	}
@@ -108,6 +144,28 @@ func ValidateUserModification(store *storage.Storage, userID int64, changes *mod
 		}
 	}
 
+	if changes.BlockFilterEntryRules != nil {
+		if *changes.BlockFilterEntryRules != "" {
+			if err := IsValidFilterRules(*changes.BlockFilterEntryRules, "block"); err != nil {
+				return err
+			}
+		}
+	}
+
+	if changes.KeepFilterEntryRules != nil {
+		if *changes.KeepFilterEntryRules != "" {
+			if err := IsValidFilterRules(*changes.KeepFilterEntryRules, "keep"); err != nil {
+				return err
+			}
+		}
+	}
+
+	if changes.ExternalFontHosts != nil {
+		if !IsValidDomainList(*changes.ExternalFontHosts) {
+			return locale.NewLocalizedError("error.settings_invalid_domain_list")
+		}
+	}
+
 	return nil
 }
 
@@ -125,6 +183,27 @@ func validatePassword(password string) *locale.LocalizedError {
 	return nil
 }
 
+// validateUsername return an error if the `username` argument contains
+// a character that isn't alphanumerical nor `_` and `-`.
+//
+// Note: this validation should not be applied to previously created usernames,
+// and cannot be applied to Google/OIDC accounts creation because the email
+// address is used for the username field.
+func validateUsername(username string) *locale.LocalizedError {
+	if strings.ContainsFunc(username, func(r rune) bool {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return false
+		}
+		if r == '_' || r == '-' || r == '@' || r == '.' {
+			return false
+		}
+		return true
+	}) {
+		return locale.NewLocalizedError("error.invalid_username")
+	}
+	return nil
+}
+
 func validateTheme(theme string) *locale.LocalizedError {
 	themes := model.Themes()
 	if _, found := themes[theme]; !found {
@@ -134,35 +213,39 @@ func validateTheme(theme string) *locale.LocalizedError {
 }
 
 func validateLanguage(language string) *locale.LocalizedError {
-	languages := locale.AvailableLanguages()
+	languages := locale.AvailableLanguages
 	if _, found := languages[language]; !found {
 		return locale.NewLocalizedError("error.invalid_language")
 	}
 	return nil
 }
 
-func validateTimezone(store *storage.Storage, timezone string) *locale.LocalizedError {
-	timezones, err := store.Timezones()
-	if err != nil {
-		return locale.NewLocalizedError(err.Error())
-	}
-
-	if _, found := timezones[timezone]; !found {
+func validateTimezone(timezoneValue string) *locale.LocalizedError {
+	if !timezone.IsValid(timezoneValue) {
 		return locale.NewLocalizedError("error.invalid_timezone")
 	}
 	return nil
 }
 
-func validateEntryDirection(direction string) *locale.LocalizedError {
-	if direction != "asc" && direction != "desc" {
-		return locale.NewLocalizedError("error.invalid_entry_direction")
+func validateEntriesPerPage(entriesPerPage int) *locale.LocalizedError {
+	if entriesPerPage < 1 || entriesPerPage > model.MaxEntryLimit {
+		return locale.NewLocalizedError("error.entries_per_page_invalid")
 	}
 	return nil
 }
 
-func validateEntriesPerPage(entriesPerPage int) *locale.LocalizedError {
-	if entriesPerPage < 1 {
-		return locale.NewLocalizedError("error.entries_per_page_invalid")
+// validateEntrySortingOrder must accept only the values of the
+// entry_sorting_order enum type in the database.
+func validateEntrySortingOrder(order string) *locale.LocalizedError {
+	if order != "published_at" && order != "created_at" {
+		return locale.NewLocalizedError("error.invalid_entry_order")
+	}
+	return nil
+}
+
+func validateCategoriesSortingOrder(order string) *locale.LocalizedError {
+	if order != "alphabetical" && order != "unread_count" {
+		return locale.NewLocalizedError("error.invalid_categories_sorting_order")
 	}
 	return nil
 }

@@ -12,30 +12,29 @@ import (
 	"miniflux.app/v2/internal/crypto"
 	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/reader/date"
+	"miniflux.app/v2/internal/reader/language"
 	"miniflux.app/v2/internal/reader/sanitizer"
 	"miniflux.app/v2/internal/urllib"
 )
 
-type RDFAdapter struct {
-	rdf *RDF
+type rdfAdapter struct {
+	rdf *rdf
 }
 
-func NewRDFAdapter(rdf *RDF) *RDFAdapter {
-	return &RDFAdapter{rdf}
-}
-
-func (r *RDFAdapter) BuildFeed(baseURL string) *model.Feed {
+func (r *rdfAdapter) buildFeed(baseURL string) *model.Feed {
 	feed := &model.Feed{
-		Title:   stripTags(r.rdf.Channel.Title),
-		FeedURL: strings.TrimSpace(baseURL),
-		SiteURL: strings.TrimSpace(r.rdf.Channel.Link),
+		Title:       sanitizer.StripTags(r.rdf.Channel.Title),
+		FeedURL:     strings.TrimSpace(baseURL),
+		SiteURL:     strings.TrimSpace(r.rdf.Channel.Link),
+		Description: strings.TrimSpace(r.rdf.Channel.Description),
+		Language:    language.Normalize(r.rdf.Channel.DublinCoreLanguage),
 	}
 
 	if feed.Title == "" {
 		feed.Title = baseURL
 	}
 
-	if siteURL, err := urllib.AbsoluteURL(feed.FeedURL, feed.SiteURL); err == nil {
+	if siteURL, err := urllib.ResolveToAbsoluteURL(feed.FeedURL, feed.SiteURL); err == nil {
 		feed.SiteURL = siteURL
 	}
 
@@ -46,7 +45,7 @@ func (r *RDFAdapter) BuildFeed(baseURL string) *model.Feed {
 		// Populate the entry URL.
 		if itemLink == "" {
 			entry.URL = feed.SiteURL // Fallback to the feed URL if the entry URL is empty.
-		} else if entryURL, err := urllib.AbsoluteURL(feed.SiteURL, itemLink); err == nil {
+		} else if entryURL, err := urllib.ResolveToAbsoluteURL(feed.SiteURL, itemLink); err == nil {
 			entry.URL = entryURL
 		} else {
 			entry.URL = itemLink
@@ -79,7 +78,7 @@ func (r *RDFAdapter) BuildFeed(baseURL string) *model.Feed {
 			hashValue = item.Title + item.Description // Fallback to the title and description if the link is empty.
 		}
 
-		entry.Hash = crypto.Hash(hashValue)
+		entry.Hash = crypto.SHA256(hashValue)
 
 		// Populate the entry date.
 		entry.Date = time.Now()
@@ -98,17 +97,20 @@ func (r *RDFAdapter) BuildFeed(baseURL string) *model.Feed {
 		// Populate the entry author.
 		switch {
 		case item.DublinCoreCreator != "":
-			entry.Author = stripTags(item.DublinCoreCreator)
+			entry.Author = sanitizer.StripTags(item.DublinCoreCreator)
 		case r.rdf.Channel.DublinCoreCreator != "":
-			entry.Author = stripTags(r.rdf.Channel.DublinCoreCreator)
+			entry.Author = sanitizer.StripTags(r.rdf.Channel.DublinCoreCreator)
+		}
+
+		// Populate the entry language, falling back to the channel
+		// language: items are part of the channel's content.
+		entry.Language = language.Normalize(item.DublinCoreLanguage)
+		if entry.Language == "" {
+			entry.Language = feed.Language
 		}
 
 		feed.Entries = append(feed.Entries, entry)
 	}
 
 	return feed
-}
-
-func stripTags(value string) string {
-	return strings.TrimSpace(sanitizer.StripTags(value))
 }

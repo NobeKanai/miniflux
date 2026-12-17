@@ -4,31 +4,40 @@
 package ui // import "miniflux.app/v2/internal/ui"
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"miniflux.app/v2/internal/config"
-	"miniflux.app/v2/internal/http/cookie"
 	"miniflux.app/v2/internal/http/request"
-	"miniflux.app/v2/internal/http/response/html"
-	"miniflux.app/v2/internal/http/route"
+	"miniflux.app/v2/internal/http/response"
 	"miniflux.app/v2/internal/locale"
 	"miniflux.app/v2/internal/ui/form"
-	"miniflux.app/v2/internal/ui/session"
 	"miniflux.app/v2/internal/ui/view"
+	"miniflux.app/v2/internal/urllib"
 )
 
 func (h *handler) checkLogin(w http.ResponseWriter, r *http.Request) {
 	clientIP := request.ClientIP(r)
-	sess := session.New(h.store, request.SessionID(r))
-	authForm := form.NewAuthForm(r)
+	view := view.New(h.tpl, r)
+	redirectURL := r.FormValue("redirect_url")
+	view.Set("redirectURL", redirectURL)
 
-	view := view.New(h.tpl, r, sess)
-	view.Set("errorMessage", locale.NewLocalizedError("error.bad_credentials").Translate(request.UserLanguage(r)))
+	if config.Opts.DisableLocalAuth() {
+		slog.Warn("blocking local auth login attempt, local auth is disabled",
+			slog.String("client_ip", clientIP),
+			slog.String("user_agent", r.UserAgent()),
+		)
+		view.HTML(w, r, "login")
+		return
+	}
+
+	authForm := form.NewAuthForm(r)
+	view.Set("errorMessage", locale.NewLocalizedError("error.bad_credentials").Translate(request.WebSession(r).Language()))
 	view.Set("form", authForm)
 
 	if validationErr := authForm.Validate(); validationErr != nil {
-		translatedErrorMessage := validationErr.Translate(request.UserLanguage(r))
+		translatedErrorMessage := validationErr.Translate(request.WebSession(r).Language())
 		slog.Warn("Validation error during login check",
 			slog.Bool("authentication_failed", true),
 			slog.String("client_ip", clientIP),
@@ -36,7 +45,7 @@ func (h *handler) checkLogin(w http.ResponseWriter, r *http.Request) {
 			slog.String("username", authForm.Username),
 			slog.Any("error", translatedErrorMessage),
 		)
-		html.OK(w, r, view.Render("login"))
+		view.HTML(w, r, "login")
 		return
 	}
 
@@ -48,13 +57,17 @@ func (h *handler) checkLogin(w http.ResponseWriter, r *http.Request) {
 			slog.String("username", authForm.Username),
 			slog.Any("error", err),
 		)
-		html.OK(w, r, view.Render("login"))
+		view.HTML(w, r, "login")
 		return
 	}
 
-	sessionToken, userID, err := h.store.CreateUserSessionFromUsername(authForm.Username, r.UserAgent(), clientIP)
+	user, err := h.store.UserByUsername(authForm.Username)
 	if err != nil {
-		html.ServerError(w, r, err)
+		response.HTMLServerError(w, r, err)
+		return
+	}
+	if user == nil {
+		response.HTMLServerError(w, r, errors.New("authenticated user not found"))
 		return
 	}
 
@@ -62,27 +75,20 @@ func (h *handler) checkLogin(w http.ResponseWriter, r *http.Request) {
 		slog.Bool("authentication_successful", true),
 		slog.String("client_ip", clientIP),
 		slog.String("user_agent", r.UserAgent()),
-		slog.Int64("user_id", userID),
+		slog.Int64("user_id", user.ID),
 		slog.String("username", authForm.Username),
 	)
 
-	h.store.SetLastLogin(userID)
-
-	user, err := h.store.UserByID(userID)
-	if err != nil {
-		html.ServerError(w, r, err)
+	h.store.SetLastLogin(user.ID)
+	if err := authenticateWebSession(w, r, h.store, user); err != nil {
+		response.HTMLServerError(w, r, err)
 		return
 	}
 
-	sess.SetLanguage(user.Language)
-	sess.SetTheme(user.Theme)
+	if redirectURL != "" && urllib.IsRelativePath(redirectURL) {
+		response.HTMLRedirect(w, r, redirectURL)
+		return
+	}
 
-	http.SetCookie(w, cookie.New(
-		cookie.CookieUserSessionID,
-		sessionToken,
-		config.Opts.HTTPS,
-		config.Opts.BasePath(),
-	))
-
-	html.Redirect(w, r, route.Path(h.router, user.DefaultHomePage))
+	response.HTMLRedirect(w, r, h.basePath+"/"+user.DefaultHomePage)
 }

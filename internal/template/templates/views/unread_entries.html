@@ -24,8 +24,8 @@
                 <button
                     class="page-button"
                     data-confirm="true"
-                    data-url="{{ route "markAllAsRead" }}"
-                    data-redirect-url="{{ route "unread" }}"
+                    data-url="{{ routePath "/mark-all-as-read" }}"
+                    data-redirect-url="{{ routePath "/unread" }}"
                     data-label-question="{{ t "confirm.question" }}"
                     data-label-yes="{{ t "confirm.yes" }}"
                     data-label-no="{{ t "confirm.no" }}"
@@ -42,10 +42,10 @@
     <p role="alert" class="alert">{{ t "alert.no_unread_entry" }}</p>
 {{ else }}
     <div class="pagination-top">
-        {{ template "pagination" .pagination }}
+        {{ template "pagination" .pagination -}}
     </div>
     <div class="items hide-read-items">
-        {{ range .entries }}
+        {{ range .entries -}}
         <article
             class="item entry-item {{ if $.user.EntrySwipe }}entry-swipe{{ end }} item-status-{{ .Status }}"
             data-id="{{ .ID }}"
@@ -53,21 +53,21 @@
             tabindex="-1"
         >
             <header class="item-header" dir="auto">
-                <h2 id="entry-title-{{ .ID }}" class="item-title">
-                    <a href="{{ route "unreadEntry" "entryID" .ID }}">
-                        {{ if ne .Feed.Icon.IconID 0 }}
-                        <img src="{{ route "icon" "iconID" .Feed.Icon.IconID }}" width="16" height="16" loading="lazy" alt="">
-                        {{ end }}
+                <h2 id="entry-title-{{ .ID }}" class="item-title" {{ with or .Language .Feed.Language }}lang="{{ . }}"{{ end }}>
+                    <a href="{{ routePath "/unread/entry/%d" .ID }}" {{ if and $.user.AlwaysOpenExternalLinks $.user.OpenExternalLinksInNewTab }}target="_blank"{{ end }}>
+                        {{ if ne .Feed.Icon.IconID 0 -}}
+                        <img src="{{ routePath "/feed-icon/%s" .Feed.Icon.ExternalIconID }}" width="16" height="16" loading="lazy" alt="">
+                        {{ end -}}
                         {{ .Title }}
                     </a>
                 </h2>
                 <span class="category">
-                    <a href="{{ route "categoryEntries" "categoryID" .Feed.Category.ID }}">
+                    <a href="{{ routePath "/category/%d/entries" .Feed.Category.ID }}">
                         {{ .Feed.Category.Title }}
                     </a>
                 </span>
             </header>
-            {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry }}
+            {{ template "item_meta" dict "user" $.user "entry" . "hasSaveEntry" $.hasSaveEntry -}}
         </article>
         {{ end }}
     </div>

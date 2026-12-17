@@ -5,9 +5,8 @@ package storage // import "miniflux.app/v2/internal/storage"
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
-	"log/slog"
-	"runtime"
 	"strings"
 
 	"miniflux.app/v2/internal/crypto"
@@ -17,18 +16,20 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+var dummyBcryptHash = []byte("$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy")
+
 // CountUsers returns the total number of users.
-func (s *Storage) CountUsers() int {
+func (s *Storage) CountUsers() (int, error) {
 	var result int
 	err := s.db.QueryRow(`SELECT count(*) FROM users`).Scan(&result)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("storage: unable to count users: %w", err)
 	}
 
-	return result
+	return result, nil
 }
 
-// SetLastLogin updates the last login date of a user.
+// SetLastLogin sets the user's last login timestamp to the current time.
 func (s *Storage) SetLastLogin(userID int64) error {
 	query := `UPDATE users SET last_login_at=now() WHERE id=$1`
 	_, err := s.db.Exec(query, userID)
@@ -39,17 +40,28 @@ func (s *Storage) SetLastLogin(userID int64) error {
 	return nil
 }
 
-// UserExists checks if a user exists by using the given username.
+// SetUserAdmin sets the admin flag of the given user.
+func (s *Storage) SetUserAdmin(userID int64, isAdmin bool) error {
+	query := `UPDATE users SET is_admin=$1 WHERE id=$2`
+	_, err := s.db.Exec(query, isAdmin, userID)
+	if err != nil {
+		return fmt.Errorf(`store: unable to update admin flag: %v`, err)
+	}
+
+	return nil
+}
+
+// UserExists returns true if a user with the given username exists.
 func (s *Storage) UserExists(username string) bool {
 	var result bool
-	s.db.QueryRow(`SELECT true FROM users WHERE username=LOWER($1)`, username).Scan(&result)
+	s.db.QueryRow(`SELECT true FROM users WHERE username=LOWER($1) LIMIT 1`, username).Scan(&result)
 	return result
 }
 
-// AnotherUserExists checks if another user exists with the given username.
+// AnotherUserExists returns true if a user other than userID has the given username.
 func (s *Storage) AnotherUserExists(userID int64, username string) bool {
 	var result bool
-	s.db.QueryRow(`SELECT true FROM users WHERE id != $1 AND username=LOWER($2)`, userID, username).Scan(&result)
+	s.db.QueryRow(`SELECT true FROM users WHERE id != $1 AND username=LOWER($2) LIMIT 1`, userID, username).Scan(&result)
 	return result
 }
 
@@ -83,6 +95,8 @@ func (s *Storage) CreateUser(userCreationRequest *model.UserCreationRequest) (*m
 			entry_swipe,
 			gesture_nav,
 			stylesheet,
+			custom_js,
+			external_font_hosts,
 			google_id,
 			openid_connect_id,
 			display_mode,
@@ -92,7 +106,11 @@ func (s *Storage) CreateUser(userCreationRequest *model.UserCreationRequest) (*m
 			default_home_page,
 			categories_sorting_order,
 			mark_read_on_view,
-			media_playback_rate
+			media_playback_rate,
+			block_filter_entry_rules,
+			keep_filter_entry_rules,
+			always_open_external_links,
+			open_external_links_in_new_tab
 	`
 
 	tx, err := s.db.Begin()
@@ -122,6 +140,8 @@ func (s *Storage) CreateUser(userCreationRequest *model.UserCreationRequest) (*m
 		&user.EntrySwipe,
 		&user.GestureNav,
 		&user.Stylesheet,
+		&user.CustomJS,
+		&user.ExternalFontHosts,
 		&user.GoogleID,
 		&user.OpenIDConnectID,
 		&user.DisplayMode,
@@ -132,6 +152,10 @@ func (s *Storage) CreateUser(userCreationRequest *model.UserCreationRequest) (*m
 		&user.CategoriesSortingOrder,
 		&user.MarkReadOnView,
 		&user.MediaPlaybackRate,
+		&user.BlockFilterEntryRules,
+		&user.KeepFilterEntryRules,
+		&user.AlwaysOpenExternalLinks,
+		&user.OpenExternalLinksInNewTab,
 	)
 	if err != nil {
 		tx.Rollback()
@@ -157,8 +181,12 @@ func (s *Storage) CreateUser(userCreationRequest *model.UserCreationRequest) (*m
 	return &user, nil
 }
 
-// UpdateUser updates a user.
+// UpdateUser updates a user, except the admin flag (see SetUserAdmin).
 func (s *Storage) UpdateUser(user *model.User) error {
+	// is_admin is left out on purpose: callers pass a copy of the user read earlier,
+	// and writing it back could undo a role change made in the meantime.
+	user.ExternalFontHosts = strings.TrimSpace(user.ExternalFontHosts)
+
 	if user.Password != "" {
 		hashedPassword, err := crypto.HashPassword(user.Password)
 		if err != nil {
@@ -169,66 +197,6 @@ func (s *Storage) UpdateUser(user *model.User) error {
 			UPDATE users SET
 				username=LOWER($1),
 				password=$2,
-				is_admin=$3,
-				theme=$4,
-				language=$5,
-				timezone=$6,
-				entry_direction=$7,
-				entries_per_page=$8,
-				keyboard_shortcuts=$9,
-				show_reading_time=$10,
-				entry_swipe=$11,
-				gesture_nav=$12,
-				stylesheet=$13,
-				google_id=$14,
-				openid_connect_id=$15,
-				display_mode=$16,
-				entry_order=$17,
-				default_reading_speed=$18,
-				cjk_reading_speed=$19,
-				default_home_page=$20,
-				categories_sorting_order=$21,
-				mark_read_on_view=$22,
-				media_playback_rate=$23
-			WHERE
-				id=$24
-		`
-
-		_, err = s.db.Exec(
-			query,
-			user.Username,
-			hashedPassword,
-			user.IsAdmin,
-			user.Theme,
-			user.Language,
-			user.Timezone,
-			user.EntryDirection,
-			user.EntriesPerPage,
-			user.KeyboardShortcuts,
-			user.ShowReadingTime,
-			user.EntrySwipe,
-			user.GestureNav,
-			user.Stylesheet,
-			user.GoogleID,
-			user.OpenIDConnectID,
-			user.DisplayMode,
-			user.EntryOrder,
-			user.DefaultReadingSpeed,
-			user.CJKReadingSpeed,
-			user.DefaultHomePage,
-			user.CategoriesSortingOrder,
-			user.MarkReadOnView,
-			user.MediaPlaybackRate,
-			user.ID,
-		)
-		if err != nil {
-			return fmt.Errorf(`store: unable to update user: %v`, err)
-		}
-	} else {
-		query := `
-			UPDATE users SET
-				username=LOWER($1),
-				is_admin=$2,
 				theme=$3,
 				language=$4,
 				timezone=$5,
@@ -239,24 +207,31 @@ func (s *Storage) UpdateUser(user *model.User) error {
 				entry_swipe=$10,
 				gesture_nav=$11,
 				stylesheet=$12,
-				google_id=$13,
-				openid_connect_id=$14,
-				display_mode=$15,
-				entry_order=$16,
-				default_reading_speed=$17,
-				cjk_reading_speed=$18,
-				default_home_page=$19,
-				categories_sorting_order=$20,
-				mark_read_on_view=$21,
-				media_playback_rate=$22
+				custom_js=$13,
+				external_font_hosts=$14,
+				google_id=$15,
+				openid_connect_id=$16,
+				display_mode=$17,
+				entry_order=$18,
+				default_reading_speed=$19,
+				cjk_reading_speed=$20,
+				default_home_page=$21,
+				categories_sorting_order=$22,
+				mark_read_on_view=$23,
+				mark_read_on_media_player_completion=$24,
+				media_playback_rate=$25,
+				block_filter_entry_rules=$26,
+				keep_filter_entry_rules=$27,
+				always_open_external_links=$28,
+				open_external_links_in_new_tab=$29
 			WHERE
-				id=$23
+				id=$30
 		`
 
-		_, err := s.db.Exec(
+		_, err = s.db.Exec(
 			query,
 			user.Username,
-			user.IsAdmin,
+			hashedPassword,
 			user.Theme,
 			user.Language,
 			user.Timezone,
@@ -267,6 +242,8 @@ func (s *Storage) UpdateUser(user *model.User) error {
 			user.EntrySwipe,
 			user.GestureNav,
 			user.Stylesheet,
+			user.CustomJS,
+			user.ExternalFontHosts,
 			user.GoogleID,
 			user.OpenIDConnectID,
 			user.DisplayMode,
@@ -276,7 +253,82 @@ func (s *Storage) UpdateUser(user *model.User) error {
 			user.DefaultHomePage,
 			user.CategoriesSortingOrder,
 			user.MarkReadOnView,
+			user.MarkReadOnMediaPlayerCompletion,
 			user.MediaPlaybackRate,
+			user.BlockFilterEntryRules,
+			user.KeepFilterEntryRules,
+			user.AlwaysOpenExternalLinks,
+			user.OpenExternalLinksInNewTab,
+			user.ID,
+		)
+		if err != nil {
+			return fmt.Errorf(`store: unable to update user: %v`, err)
+		}
+	} else {
+		query := `
+			UPDATE users SET
+				username=LOWER($1),
+				theme=$2,
+				language=$3,
+				timezone=$4,
+				entry_direction=$5,
+				entries_per_page=$6,
+				keyboard_shortcuts=$7,
+				show_reading_time=$8,
+				entry_swipe=$9,
+				gesture_nav=$10,
+				stylesheet=$11,
+				custom_js=$12,
+				external_font_hosts=$13,
+				google_id=$14,
+				openid_connect_id=$15,
+				display_mode=$16,
+				entry_order=$17,
+				default_reading_speed=$18,
+				cjk_reading_speed=$19,
+				default_home_page=$20,
+				categories_sorting_order=$21,
+				mark_read_on_view=$22,
+				mark_read_on_media_player_completion=$23,
+				media_playback_rate=$24,
+				block_filter_entry_rules=$25,
+				keep_filter_entry_rules=$26,
+				always_open_external_links=$27,
+				open_external_links_in_new_tab=$28
+			WHERE
+				id=$29
+		`
+
+		_, err := s.db.Exec(
+			query,
+			user.Username,
+			user.Theme,
+			user.Language,
+			user.Timezone,
+			user.EntryDirection,
+			user.EntriesPerPage,
+			user.KeyboardShortcuts,
+			user.ShowReadingTime,
+			user.EntrySwipe,
+			user.GestureNav,
+			user.Stylesheet,
+			user.CustomJS,
+			user.ExternalFontHosts,
+			user.GoogleID,
+			user.OpenIDConnectID,
+			user.DisplayMode,
+			user.EntryOrder,
+			user.DefaultReadingSpeed,
+			user.CJKReadingSpeed,
+			user.DefaultHomePage,
+			user.CategoriesSortingOrder,
+			user.MarkReadOnView,
+			user.MarkReadOnMediaPlayerCompletion,
+			user.MediaPlaybackRate,
+			user.BlockFilterEntryRules,
+			user.KeepFilterEntryRules,
+			user.AlwaysOpenExternalLinks,
+			user.OpenExternalLinksInNewTab,
 			user.ID,
 		)
 
@@ -288,7 +340,7 @@ func (s *Storage) UpdateUser(user *model.User) error {
 	return nil
 }
 
-// UserLanguage returns the language of the given user.
+// UserLanguage returns the language of the given user, or "en_US" if the lookup fails.
 func (s *Storage) UserLanguage(userID int64) (language string) {
 	err := s.db.QueryRow(`SELECT language FROM users WHERE id = $1`, userID).Scan(&language)
 	if err != nil {
@@ -316,6 +368,8 @@ func (s *Storage) UserByID(userID int64) (*model.User, error) {
 			gesture_nav,
 			last_login_at,
 			stylesheet,
+			custom_js,
+			external_font_hosts,
 			google_id,
 			openid_connect_id,
 			display_mode,
@@ -325,7 +379,12 @@ func (s *Storage) UserByID(userID int64) (*model.User, error) {
 			default_home_page,
 			categories_sorting_order,
 			mark_read_on_view,
-			media_playback_rate
+			mark_read_on_media_player_completion,
+			media_playback_rate,
+			block_filter_entry_rules,
+			keep_filter_entry_rules,
+			always_open_external_links,
+			open_external_links_in_new_tab
 		FROM
 			users
 		WHERE
@@ -352,6 +411,8 @@ func (s *Storage) UserByUsername(username string) (*model.User, error) {
 			gesture_nav,
 			last_login_at,
 			stylesheet,
+			custom_js,
+			external_font_hosts,
 			google_id,
 			openid_connect_id,
 			display_mode,
@@ -361,7 +422,12 @@ func (s *Storage) UserByUsername(username string) (*model.User, error) {
 			default_home_page,
 			categories_sorting_order,
 			mark_read_on_view,
-			media_playback_rate
+			mark_read_on_media_player_completion,
+			media_playback_rate,
+			block_filter_entry_rules,
+			keep_filter_entry_rules,
+			always_open_external_links,
+			open_external_links_in_new_tab
 		FROM
 			users
 		WHERE
@@ -370,7 +436,7 @@ func (s *Storage) UserByUsername(username string) (*model.User, error) {
 	return s.fetchUser(query, username)
 }
 
-// UserByField finds a user by a field value.
+// UserByField returns the user matching the given column name and value.
 func (s *Storage) UserByField(field, value string) (*model.User, error) {
 	query := `
 		SELECT
@@ -388,6 +454,8 @@ func (s *Storage) UserByField(field, value string) (*model.User, error) {
 			gesture_nav,
 			last_login_at,
 			stylesheet,
+			custom_js,
+			external_font_hosts,
 			google_id,
 			openid_connect_id,
 			display_mode,
@@ -397,7 +465,12 @@ func (s *Storage) UserByField(field, value string) (*model.User, error) {
 			default_home_page,
 			categories_sorting_order,
 			mark_read_on_view,
-			media_playback_rate
+			mark_read_on_media_player_completion,
+			media_playback_rate,
+			block_filter_entry_rules,
+			keep_filter_entry_rules,
+			always_open_external_links,
+			open_external_links_in_new_tab
 		FROM
 			users
 		WHERE
@@ -406,14 +479,15 @@ func (s *Storage) UserByField(field, value string) (*model.User, error) {
 	return s.fetchUser(fmt.Sprintf(query, pq.QuoteIdentifier(field)), value)
 }
 
-// AnotherUserWithFieldExists returns true if a user has the value set for the given field.
+// AnotherUserWithFieldExists returns true if a user other than userID has the given value in the given column.
 func (s *Storage) AnotherUserWithFieldExists(userID int64, field, value string) bool {
 	var result bool
-	s.db.QueryRow(fmt.Sprintf(`SELECT true FROM users WHERE id <> $1 AND %s=$2`, pq.QuoteIdentifier(field)), userID, value).Scan(&result)
+	query := `SELECT true FROM users WHERE id <> $1 AND ` + pq.QuoteIdentifier(field) + `=$2 LIMIT 1`
+	s.db.QueryRow(query, userID, value).Scan(&result)
 	return result
 }
 
-// UserByAPIKey returns a User from an API Key.
+// UserByAPIKey returns the user associated with the given API key.
 func (s *Storage) UserByAPIKey(token string) (*model.User, error) {
 	query := `
 		SELECT
@@ -431,6 +505,8 @@ func (s *Storage) UserByAPIKey(token string) (*model.User, error) {
 			u.gesture_nav,
 			u.last_login_at,
 			u.stylesheet,
+			u.custom_js,
+			u.external_font_hosts,
 			u.google_id,
 			u.openid_connect_id,
 			u.display_mode,
@@ -440,18 +516,23 @@ func (s *Storage) UserByAPIKey(token string) (*model.User, error) {
 			u.default_home_page,
 			u.categories_sorting_order,
 			u.mark_read_on_view,
-			media_playback_rate
+			u.mark_read_on_media_player_completion,
+			media_playback_rate,
+			u.block_filter_entry_rules,
+			u.keep_filter_entry_rules,
+			u.always_open_external_links,
+			u.open_external_links_in_new_tab
 		FROM
 			users u
-		LEFT JOIN
+		INNER JOIN
 			api_keys ON api_keys.user_id=u.id
 		WHERE
-			api_keys.token = $1
+			api_keys.token_hash = $1
 	`
-	return s.fetchUser(query, token)
+	return s.fetchUser(query, crypto.HashToken(token))
 }
 
-func (s *Storage) fetchUser(query string, args ...interface{}) (*model.User, error) {
+func (s *Storage) fetchUser(query string, args ...any) (*model.User, error) {
 	var user model.User
 	err := s.db.QueryRow(query, args...).Scan(
 		&user.ID,
@@ -468,6 +549,8 @@ func (s *Storage) fetchUser(query string, args ...interface{}) (*model.User, err
 		&user.GestureNav,
 		&user.LastLoginAt,
 		&user.Stylesheet,
+		&user.CustomJS,
+		&user.ExternalFontHosts,
 		&user.GoogleID,
 		&user.OpenIDConnectID,
 		&user.DisplayMode,
@@ -477,10 +560,15 @@ func (s *Storage) fetchUser(query string, args ...interface{}) (*model.User, err
 		&user.DefaultHomePage,
 		&user.CategoriesSortingOrder,
 		&user.MarkReadOnView,
+		&user.MarkReadOnMediaPlayerCompletion,
 		&user.MediaPlaybackRate,
+		&user.BlockFilterEntryRules,
+		&user.KeepFilterEntryRules,
+		&user.AlwaysOpenExternalLinks,
+		&user.OpenExternalLinksInNewTab,
 	)
 
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
 		return nil, fmt.Errorf(`store: unable to fetch user: %v`, err)
@@ -489,73 +577,11 @@ func (s *Storage) fetchUser(query string, args ...interface{}) (*model.User, err
 	return &user, nil
 }
 
-// RemoveUser deletes a user.
+// RemoveUser deletes a user and all related data.
 func (s *Storage) RemoveUser(userID int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return fmt.Errorf(`store: unable to start transaction: %v`, err)
-	}
-
-	if _, err := tx.Exec(`DELETE FROM users WHERE id=$1`, userID); err != nil {
-		tx.Rollback()
+	if _, err := s.db.Exec(`DELETE FROM users WHERE id=$1`, userID); err != nil {
 		return fmt.Errorf(`store: unable to remove user #%d: %v`, userID, err)
 	}
-
-	if _, err := tx.Exec(`DELETE FROM integrations WHERE user_id=$1`, userID); err != nil {
-		tx.Rollback()
-		return fmt.Errorf(`store: unable to remove integration settings for user #%d: %v`, userID, err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf(`store: unable to commit transaction: %v`, err)
-	}
-
-	return nil
-}
-
-// RemoveUserAsync deletes user data without locking the database.
-func (s *Storage) RemoveUserAsync(userID int64) {
-	go func() {
-		if err := s.deleteUserFeeds(userID); err != nil {
-			slog.Error("Unable to delete user feeds",
-				slog.Int64("user_id", userID),
-				slog.Any("error", err),
-			)
-			return
-		}
-
-		s.db.Exec(`DELETE FROM users WHERE id=$1`, userID)
-		s.db.Exec(`DELETE FROM integrations WHERE user_id=$1`, userID)
-
-		slog.Debug("User deleted",
-			slog.Int64("user_id", userID),
-			slog.Int("goroutines", runtime.NumGoroutine()),
-		)
-	}()
-}
-
-func (s *Storage) deleteUserFeeds(userID int64) error {
-	rows, err := s.db.Query(`SELECT id FROM feeds WHERE user_id=$1`, userID)
-	if err != nil {
-		return fmt.Errorf(`store: unable to get user feeds: %v`, err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var feedID int64
-		rows.Scan(&feedID)
-
-		slog.Debug("Deleting feed",
-			slog.Int64("user_id", userID),
-			slog.Int64("feed_id", feedID),
-			slog.Int("goroutines", runtime.NumGoroutine()),
-		)
-
-		if err := s.RemoveFeed(userID, feedID); err != nil {
-			return err
-		}
-	}
-
 	return nil
 }
 
@@ -577,6 +603,8 @@ func (s *Storage) Users() (model.Users, error) {
 			gesture_nav,
 			last_login_at,
 			stylesheet,
+			custom_js,
+			external_font_hosts,
 			google_id,
 			openid_connect_id,
 			display_mode,
@@ -586,7 +614,12 @@ func (s *Storage) Users() (model.Users, error) {
 			default_home_page,
 			categories_sorting_order,
 			mark_read_on_view,
-			media_playback_rate
+			mark_read_on_media_player_completion,
+			media_playback_rate,
+			block_filter_entry_rules,
+			keep_filter_entry_rules,
+			always_open_external_links,
+			open_external_links_in_new_tab
 		FROM
 			users
 		ORDER BY username ASC
@@ -615,6 +648,8 @@ func (s *Storage) Users() (model.Users, error) {
 			&user.GestureNav,
 			&user.LastLoginAt,
 			&user.Stylesheet,
+			&user.CustomJS,
+			&user.ExternalFontHosts,
 			&user.GoogleID,
 			&user.OpenIDConnectID,
 			&user.DisplayMode,
@@ -624,7 +659,12 @@ func (s *Storage) Users() (model.Users, error) {
 			&user.DefaultHomePage,
 			&user.CategoriesSortingOrder,
 			&user.MarkReadOnView,
+			&user.MarkReadOnMediaPlayerCompletion,
 			&user.MediaPlaybackRate,
+			&user.BlockFilterEntryRules,
+			&user.KeepFilterEntryRules,
+			&user.AlwaysOpenExternalLinks,
+			&user.OpenExternalLinksInNewTab,
 		)
 
 		if err != nil {
@@ -637,13 +677,15 @@ func (s *Storage) Users() (model.Users, error) {
 	return users, nil
 }
 
-// CheckPassword validate the hashed password.
+// CheckPassword returns nil if the given password matches the user's stored hash.
 func (s *Storage) CheckPassword(username, password string) error {
 	var hash string
 	username = strings.ToLower(username)
 
 	err := s.db.QueryRow("SELECT password FROM users WHERE username=$1", username).Scan(&hash)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
+		// Perform a dummy bcrypt comparison against the hashed `password` string to avoid leaking whether the user exists via response timing.
+		_ = bcrypt.CompareHashAndPassword(dummyBcryptHash, []byte(password))
 		return fmt.Errorf(`store: unable to find this user: %s`, username)
 	} else if err != nil {
 		return fmt.Errorf(`store: unable to fetch user: %v`, err)
@@ -656,13 +698,13 @@ func (s *Storage) CheckPassword(username, password string) error {
 	return nil
 }
 
-// HasPassword returns true if the given user has a password defined.
+// HasPassword returns true if the given user exists and has a non-empty password.
 func (s *Storage) HasPassword(userID int64) (bool, error) {
 	var result bool
-	query := `SELECT true FROM users WHERE id=$1 AND password <> ''`
+	query := `SELECT true FROM users WHERE id=$1 AND password <> '' LIMIT 1`
 
 	err := s.db.QueryRow(query, userID).Scan(&result)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, fmt.Errorf(`store: unable to execute query: %v`, err)

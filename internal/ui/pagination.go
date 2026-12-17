@@ -5,21 +5,35 @@ package ui // import "miniflux.app/v2/internal/ui"
 
 type pagination struct {
 	Route        string
+	SearchQuery  string
 	Total        int
 	Offset       int
 	ItemsPerPage int
-	ShowNext     bool
-	ShowPrev     bool
 	NextOffset   int
+	LastOffset   int
 	PrevOffset   int
-	SearchQuery  string
+	FirstOffset  int
+	UnreadOnly   bool
+	ShowNext     bool
+	ShowLast     bool
+	ShowFirst    bool
+	ShowPrev     bool
 }
 
 func getPagination(route string, total, offset, nbItemsPerPage int) pagination {
 	nextOffset := 0
 	prevOffset := 0
+
+	firstOffset := 0
+	lastOffset := (total / nbItemsPerPage) * nbItemsPerPage
+	if lastOffset == total {
+		lastOffset -= nbItemsPerPage
+	}
+
 	showNext := (total - offset) > nbItemsPerPage
 	showPrev := offset > 0
+	showLast := showNext
+	showFirst := showPrev
 
 	if showNext {
 		nextOffset = offset + nbItemsPerPage
@@ -35,8 +49,12 @@ func getPagination(route string, total, offset, nbItemsPerPage int) pagination {
 		Offset:       offset,
 		ItemsPerPage: nbItemsPerPage,
 		ShowNext:     showNext,
+		ShowLast:     showLast,
 		NextOffset:   nextOffset,
+		LastOffset:   lastOffset,
 		ShowPrev:     showPrev,
+		ShowFirst:    showFirst,
 		PrevOffset:   prevOffset,
+		FirstOffset:  firstOffset,
 	}
 }
