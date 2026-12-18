@@ -15,13 +15,15 @@ import (
 
 // FeedEntryFrequencyCounts holds recent entry counts used by the entry_frequency scheduler.
 type FeedEntryFrequencyCounts struct {
+	Count1Day   int
 	Count14Days int
 	Count90Days int
 }
 
-// AddEntries increments the 14-day and 90-day counts for newly ingested entries whose
+// AddEntries increments the 1-day, 14-day, and 90-day counts for newly ingested entries whose
 // publication timestamps fall within each window (ignoring future-dated entries).
 func (c *FeedEntryFrequencyCounts) AddEntries(entries Entries, now time.Time) {
+	cutoff1 := now.Add(-time.Duration(entryFreqImmediateWindowDays) * 24 * time.Hour)
 	cutoff14 := now.Add(-time.Duration(entryFreqShortWindowDays) * 24 * time.Hour)
 	cutoff90 := now.Add(-time.Duration(entryFreqLongWindowDays) * 24 * time.Hour)
 
@@ -33,6 +35,9 @@ func (c *FeedEntryFrequencyCounts) AddEntries(entries Entries, now time.Time) {
 			c.Count90Days++
 			if !entry.Date.Before(cutoff14) {
 				c.Count14Days++
+				if !entry.Date.Before(cutoff1) {
+					c.Count1Day++
+				}
 			}
 		}
 	}
@@ -151,24 +156,28 @@ func (f *Feed) CheckedNow() {
 // Empirical Bayes Gamma-Poisson prior and Sia et al. (IEEE TKDE 2007)
 // square-root allocation constants for the entry_frequency scheduler.
 const (
-	entryFreqPriorAlpha        = 0.25 // Pseudo-count of entries
-	entryFreqPriorBetaDays     = 7.0  // Pseudo-observation window in days
-	entryFreqShortWindowDays   = 14.0
-	entryFreqLongWindowDays    = 90.0
-	entryFreqSqrtScaleHours    = 1.2 // Target mean interval at 1 entry/day (~72 min)
-	entryFreqJitterMinFactor   = 0.5 // Floyd & Jacobson (ToN 1994) uniform jitter [0.5T, 1.5T]
-	entryFreqJitterSpreadRange = 1.0
+	entryFreqPriorAlpha          = 0.05 // Weak pseudo-count of entries
+	entryFreqPriorBetaDays       = 1.0  // Pseudo-observation window in days
+	entryFreqImmediateWindowDays = 1.0
+	entryFreqShortWindowDays     = 14.0
+	entryFreqLongWindowDays      = 90.0
+	entryFreqSqrtScaleHours      = 1.2 // Target mean interval at 1 entry/day (~72 min)
+	entryFreqJitterMinFactor     = 0.5 // Floyd & Jacobson (ToN 1994) uniform jitter [0.5T, 1.5T]
+	entryFreqJitterSpreadRange   = 1.0
 )
 
 // estimateDailyEntryRate returns the Empirical Bayes posterior mean daily publishing rate
-// taking the maximum of the 14-day (fast-reacting) and 90-day (long-horizon) estimators.
+// taking the maximum across the 1-day (burst/new-high-volume), 14-day (short-term), and
+// 90-day (long-horizon) estimators.
 func estimateDailyEntryRate(counts FeedEntryFrequencyCounts) float64 {
-	count14 := max(0, counts.Count14Days)
+	count1 := max(0, counts.Count1Day)
+	count14 := max(count1, counts.Count14Days)
 	count90 := max(count14, counts.Count90Days)
 
+	rate1 := (entryFreqPriorAlpha + float64(count1)) / (entryFreqPriorBetaDays + entryFreqImmediateWindowDays)
 	rate14 := (entryFreqPriorAlpha + float64(count14)) / (entryFreqPriorBetaDays + entryFreqShortWindowDays)
 	rate90 := (entryFreqPriorAlpha + float64(count90)) / (entryFreqPriorBetaDays + entryFreqLongWindowDays)
-	return max(rate14, rate90)
+	return max(rate1, rate14, rate90)
 }
 
 // calculateEntryFrequencyBaseInterval computes the unjittered target interval using the

@@ -19,7 +19,7 @@ const (
 )
 
 var (
-	largeEntryCounts = FeedEntryFrequencyCounts{Count14Days: 20160, Count90Days: 129600}
+	largeEntryCounts = FeedEntryFrequencyCounts{Count1Day: 1440, Count14Days: 20160, Count90Days: 129600}
 	zeroEntryCounts  = FeedEntryFrequencyCounts{}
 )
 
@@ -205,13 +205,15 @@ func TestFeedScheduleNextCheckRoundRobinMinInterval(t *testing.T) {
 
 func TestFeedEntryFrequencyCountsAddEntries(t *testing.T) {
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	counts := FeedEntryFrequencyCounts{Count14Days: 2, Count90Days: 5}
+	counts := FeedEntryFrequencyCounts{Count1Day: 1, Count14Days: 2, Count90Days: 5}
 
 	entries := Entries{
 		nil,
 		{Date: now.Add(2 * time.Hour)},        // future-dated -> ignored
-		{Date: now.Add(-1 * time.Hour)},       // within 14d -> both
-		{Date: now.Add(-14 * 24 * time.Hour)}, // exact 14d boundary -> both
+		{Date: now.Add(-1 * time.Hour)},       // within 1d -> all three
+		{Date: now.Add(-24 * time.Hour)},      // exact 1d boundary -> all three
+		{Date: now.Add(-25 * time.Hour)},      // 25h old -> 14d & 90d only
+		{Date: now.Add(-14 * 24 * time.Hour)}, // exact 14d boundary -> 14d & 90d only
 		{Date: now.Add(-15 * 24 * time.Hour)}, // 15d old (e.g. delayed like-threshold tweet) -> 90d only
 		{Date: now.Add(-90 * 24 * time.Hour)}, // exact 90d boundary -> 90d only
 		{Date: now.Add(-91 * 24 * time.Hour)}, // older than 90d -> ignored
@@ -219,11 +221,14 @@ func TestFeedEntryFrequencyCountsAddEntries(t *testing.T) {
 
 	counts.AddEntries(entries, now)
 
-	if counts.Count14Days != 4 {
-		t.Fatalf("Expected Count14Days=4, got %d", counts.Count14Days)
+	if counts.Count1Day != 3 {
+		t.Fatalf("Expected Count1Day=3, got %d", counts.Count1Day)
 	}
-	if counts.Count90Days != 9 {
-		t.Fatalf("Expected Count90Days=9, got %d", counts.Count90Days)
+	if counts.Count14Days != 6 {
+		t.Fatalf("Expected Count14Days=6, got %d", counts.Count14Days)
+	}
+	if counts.Count90Days != 11 {
+		t.Fatalf("Expected Count90Days=11, got %d", counts.Count90Days)
 	}
 }
 
@@ -232,30 +237,38 @@ func TestEstimateDailyEntryRate(t *testing.T) {
 
 	t.Run("zero counts uses Bayesian prior", func(t *testing.T) {
 		got := estimateDailyEntryRate(zeroEntryCounts)
-		want := entryFreqPriorAlpha / (entryFreqPriorBetaDays + entryFreqShortWindowDays)
+		want := entryFreqPriorAlpha / (entryFreqPriorBetaDays + entryFreqImmediateWindowDays)
 		if math.Abs(got-want) > eps {
 			t.Fatalf("got %.9f, want %.9f", got, want)
 		}
 	})
 
 	t.Run("sanitizes negative or inconsistent counts", func(t *testing.T) {
-		gotNeg := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: -5, Count90Days: -10})
+		gotNeg := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: -3, Count14Days: -5, Count90Days: -10})
 		wantZero := estimateDailyEntryRate(zeroEntryCounts)
 		if math.Abs(gotNeg-wantZero) > eps {
 			t.Fatalf("negative counts: got %.9f, want %.9f", gotNeg, wantZero)
 		}
 
-		// Count14Days > Count90Days should still treat Count90Days >= Count14Days.
-		gotInconsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 10, Count90Days: 2})
-		wantConsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 10, Count90Days: 10})
+		// Count1Day > Count14Days > Count90Days should sanitize monotonically.
+		gotInconsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: 10, Count14Days: 5, Count90Days: 2})
+		wantConsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: 10, Count14Days: 10, Count90Days: 10})
 		if math.Abs(gotInconsistent-wantConsistent) > eps {
 			t.Fatalf("inconsistent counts: got %.9f, want %.9f", gotInconsistent, wantConsistent)
 		}
 	})
 
+	t.Run("handles brand-new or bursty high-volume feed (60 posts in 19h) via 1-day window", func(t *testing.T) {
+		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: 60, Count14Days: 60, Count90Days: 60})
+		want1 := (entryFreqPriorAlpha + 60.0) / (entryFreqPriorBetaDays + entryFreqImmediateWindowDays)
+		if math.Abs(rate-want1) > eps {
+			t.Fatalf("got %.9f, want 1-day rate %.9f", rate, want1)
+		}
+	})
+
 	t.Run("reacts rapidly to recent 14-day burst on previously quiet feed", func(t *testing.T) {
-		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 14})
-		want14 := (entryFreqPriorAlpha + 14.0) / (entryFreqPriorBetaDays + 14.0)
+		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: 0, Count14Days: 14, Count90Days: 14})
+		want14 := (entryFreqPriorAlpha + 14.0) / (entryFreqPriorBetaDays + entryFreqShortWindowDays)
 		if math.Abs(rate-want14) > eps {
 			t.Fatalf("got %.9f, want 14-day rate %.9f", rate, want14)
 		}
@@ -263,8 +276,8 @@ func TestEstimateDailyEntryRate(t *testing.T) {
 
 	t.Run("retains 90-day rate when feed has delayed or temporarily quiet 14-day window", func(t *testing.T) {
 		// 30 posts in the past 90 days, 0 in the last 14 days (e.g., delayed-appearance or biweekly gap).
-		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 0, Count90Days: 30})
-		want90 := (entryFreqPriorAlpha + 30.0) / (entryFreqPriorBetaDays + 90.0)
+		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count1Day: 0, Count14Days: 0, Count90Days: 30})
+		want90 := (entryFreqPriorAlpha + 30.0) / (entryFreqPriorBetaDays + entryFreqLongWindowDays)
 		if math.Abs(rate-want90) > eps {
 			t.Fatalf("got %.9f, want 90-day rate %.9f", rate, want90)
 		}
@@ -279,14 +292,15 @@ func TestCalculateEntryFrequencyBaseIntervalMonotonicAndSquareRoot(t *testing.T)
 		name   string
 		counts FeedEntryFrequencyCounts
 	}{
-		{"25/day", FeedEntryFrequencyCounts{Count14Days: 350, Count90Days: 2250}},
-		{"10/day", FeedEntryFrequencyCounts{Count14Days: 140, Count90Days: 900}},
-		{"3/day", FeedEntryFrequencyCounts{Count14Days: 42, Count90Days: 270}},
-		{"1/day", FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 90}},
-		{"2/week", FeedEntryFrequencyCounts{Count14Days: 4, Count90Days: 26}},
-		{"1/week", FeedEntryFrequencyCounts{Count14Days: 2, Count90Days: 13}},
-		{"1/month", FeedEntryFrequencyCounts{Count14Days: 0, Count90Days: 3}},
-		{"0/90d", zeroEntryCounts},
+		{"60 in 19h (new high-volume feed)", FeedEntryFrequencyCounts{Count1Day: 60, Count14Days: 60, Count90Days: 60}},
+		{"25/day steady", FeedEntryFrequencyCounts{Count1Day: 25, Count14Days: 350, Count90Days: 2250}},
+		{"10/day steady", FeedEntryFrequencyCounts{Count1Day: 10, Count14Days: 140, Count90Days: 900}},
+		{"3/day steady", FeedEntryFrequencyCounts{Count1Day: 3, Count14Days: 42, Count90Days: 270}},
+		{"1/day steady", FeedEntryFrequencyCounts{Count1Day: 1, Count14Days: 14, Count90Days: 90}},
+		{"2/week steady", FeedEntryFrequencyCounts{Count1Day: 0, Count14Days: 4, Count90Days: 26}},
+		{"1/week steady", FeedEntryFrequencyCounts{Count1Day: 0, Count14Days: 2, Count90Days: 13}},
+		{"1/month steady", FeedEntryFrequencyCounts{Count1Day: 0, Count14Days: 0, Count90Days: 3}},
+		{"0/90d silent", zeroEntryCounts},
 	}
 
 	var prev time.Duration
@@ -302,8 +316,19 @@ func TestCalculateEntryFrequencyBaseIntervalMonotonicAndSquareRoot(t *testing.T)
 		prev = interval
 	}
 
+	// Regression check: 60 posts in 19h must hit minInterval (15m), not ~42m-60m.
+	burst60 := calculateEntryFrequencyBaseInterval(
+		FeedEntryFrequencyCounts{Count1Day: 60, Count14Days: 60, Count90Days: 60},
+		1,
+		minInterval,
+		maxInterval,
+	)
+	if burst60 != minInterval {
+		t.Fatalf("expected 60 posts in 19h to clamp to minInterval %v, got %v", minInterval, burst60)
+	}
+
 	// Verify Sia et al. square-root scaling: factor=4 should halve base interval relative to factor=1.
-	dailyCounts := FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 90}
+	dailyCounts := FeedEntryFrequencyCounts{Count1Day: 1, Count14Days: 14, Count90Days: 90}
 	t1 := calculateEntryFrequencyBaseInterval(dailyCounts, 1, minInterval, maxInterval)
 	t4 := calculateEntryFrequencyBaseInterval(dailyCounts, 4, minInterval, maxInterval)
 	ratio := float64(t1) / float64(t4)
@@ -313,8 +338,8 @@ func TestCalculateEntryFrequencyBaseIntervalMonotonicAndSquareRoot(t *testing.T)
 
 	// Verify sparse (1-2/month) and 3-month silent feeds clamp to maxInterval (4h).
 	for _, sparse := range []FeedEntryFrequencyCounts{
-		{Count14Days: 0, Count90Days: 3},
-		{Count14Days: 0, Count90Days: 1},
+		{Count1Day: 0, Count14Days: 0, Count90Days: 3},
+		{Count1Day: 0, Count14Days: 0, Count90Days: 1},
 		zeroEntryCounts,
 	} {
 		got := calculateEntryFrequencyBaseInterval(sparse, 1, minInterval, maxInterval)
