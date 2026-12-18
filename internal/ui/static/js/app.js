@@ -546,14 +546,6 @@ function initializeMainMenuHandlers() {
         logoElement.addEventListener("click", toggleMainMenuDropdown);
         logoElement.addEventListener("keydown", toggleMainMenuDropdown);
     }
-
-    onClick(".header nav li", (event) => {
-        const linkElement = event.target.closest("a") || event.target.querySelector("a");
-        if (linkElement && !event.ctrlKey && !event.shiftKey && !event.metaKey) {
-            event.preventDefault();
-            window.location.href = linkElement.getAttribute("href");
-        }
-    }, true);
 }
 
 /**

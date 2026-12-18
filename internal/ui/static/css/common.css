@@ -125,7 +125,6 @@ a:hover {
 }
 
 .header li {
-    cursor: pointer;
     padding-left: 10px;
     line-height: 2.1em;
     font-size: 1.2em;
