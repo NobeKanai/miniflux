@@ -1123,17 +1123,68 @@ func TestPollingSchedulerOptionParsing(t *testing.T) {
 		t.Fatalf("Expected POLLING_SCHEDULER to be 'entry_frequency'")
 	}
 
-	if configParser.options.PollingFrequency().Minutes() != 15 {
-		t.Fatalf("Expected POLLING_FREQUENCY to default to 15 minutes for entry_frequency, got %v", configParser.options.PollingFrequency())
+	if configParser.options.PollingFrequency().Minutes() != 2 {
+		t.Fatalf("Expected POLLING_FREQUENCY to default to 2 minutes for entry_frequency, got %v", configParser.options.PollingFrequency())
+	}
+
+	if configParser.options.SchedulerEntryFrequencyMinInterval().Minutes() != 15 {
+		t.Fatalf("Expected SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL to default to 15 minutes for entry_frequency, got %v", configParser.options.SchedulerEntryFrequencyMinInterval())
+	}
+
+	if configParser.options.SchedulerEntryFrequencyMaxInterval().Minutes() != 240 {
+		t.Fatalf("Expected SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL to default to 240 minutes for entry_frequency, got %v", configParser.options.SchedulerEntryFrequencyMaxInterval())
+	}
+
+	if err := configParser.options.Validate(); err != nil {
+		t.Fatalf("Expected default entry_frequency options to validate cleanly, got %v", err)
 	}
 
 	explicitParser := NewConfigParser()
-	if err := explicitParser.parseLines([]string{"POLLING_SCHEDULER=entry_frequency", "POLLING_FREQUENCY=30"}); err != nil {
+	if err := explicitParser.parseLines([]string{
+		"POLLING_SCHEDULER=entry_frequency",
+		"POLLING_FREQUENCY=30",
+		"SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL=30",
+		"SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL=480",
+	}); err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 
 	if explicitParser.options.PollingFrequency().Minutes() != 30 {
 		t.Fatalf("Expected explicit POLLING_FREQUENCY=30 to be preserved, got %v", explicitParser.options.PollingFrequency())
+	}
+	if explicitParser.options.SchedulerEntryFrequencyMinInterval().Minutes() != 30 {
+		t.Fatalf("Expected explicit SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL=30 to be preserved, got %v", explicitParser.options.SchedulerEntryFrequencyMinInterval())
+	}
+	if explicitParser.options.SchedulerEntryFrequencyMaxInterval().Minutes() != 480 {
+		t.Fatalf("Expected explicit SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL=480 to be preserved, got %v", explicitParser.options.SchedulerEntryFrequencyMaxInterval())
+	}
+
+	highMinParser := NewConfigParser()
+	if err := highMinParser.parseLines([]string{
+		"POLLING_SCHEDULER=entry_frequency",
+		"SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL=300",
+	}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if err := highMinParser.options.Validate(); err != nil {
+		t.Fatalf("Expected explicit MIN_INTERVAL=300 without MAX_INTERVAL to validate cleanly, got %v", err)
+	}
+	if highMinParser.options.SchedulerEntryFrequencyMaxInterval().Minutes() != 1440 {
+		t.Fatalf("Expected MAX_INTERVAL to remain 1440 when explicit MIN_INTERVAL exceeds 240, got %v", highMinParser.options.SchedulerEntryFrequencyMaxInterval())
+	}
+
+	lowMaxParser := NewConfigParser()
+	if err := lowMaxParser.parseLines([]string{
+		"POLLING_SCHEDULER=entry_frequency",
+		"SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL=10",
+	}); err != nil {
+		t.Fatalf("Unexpected error: %v", err)
+	}
+	if err := lowMaxParser.options.Validate(); err != nil {
+		t.Fatalf("Expected explicit MAX_INTERVAL=10 without MIN_INTERVAL to validate cleanly, got %v", err)
+	}
+	if lowMaxParser.options.SchedulerEntryFrequencyMinInterval().Minutes() != 10 {
+		t.Fatalf("Expected MIN_INTERVAL to clamp to 10 when explicit MAX_INTERVAL=10, got %v", lowMaxParser.options.SchedulerEntryFrequencyMinInterval())
 	}
 }
 

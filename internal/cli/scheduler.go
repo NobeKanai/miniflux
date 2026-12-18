@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"miniflux.app/v2/internal/config"
-	"miniflux.app/v2/internal/model"
 	"miniflux.app/v2/internal/storage"
 	"miniflux.app/v2/internal/worker"
 )
@@ -34,21 +33,13 @@ func runScheduler(store *storage.Storage, pool *worker.Pool) {
 func feedScheduler(store *storage.Storage, pool *worker.Pool, frequency time.Duration, batchSize, errorLimit, limitPerHost int) {
 	for range time.Tick(frequency) {
 		// Generate a batch of feeds for any user that has feeds to refresh.
-		var (
-			jobs model.JobList
-			err  error
-		)
-		if config.Opts.PollingScheduler() == model.SchedulerEntryFrequency {
-			jobs, err = store.NewFrequencyBasedRandomedBatch(batchSize, errorLimit, limitPerHost)
-		} else {
-			jobs, err = store.NewBatchBuilder().
-				WithBatchSize(batchSize).
-				WithErrorLimit(errorLimit).
-				WithoutDisabledFeeds().
-				WithNextCheckExpired().
-				WithLimitPerHost(limitPerHost).
-				FetchJobs()
-		}
+		jobs, err := store.NewBatchBuilder().
+			WithBatchSize(batchSize).
+			WithErrorLimit(errorLimit).
+			WithoutDisabledFeeds().
+			WithNextCheckExpired().
+			WithLimitPerHost(limitPerHost).
+			FetchJobs()
 
 		if err != nil {
 			slog.Error("Unable to fetch jobs from database", slog.Any("error", err))

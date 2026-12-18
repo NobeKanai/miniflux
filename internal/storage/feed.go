@@ -205,6 +205,29 @@ func (s *Storage) WeeklyFeedEntryCount(userID, feedID int64) (int, error) {
 	return weeklyCount, nil
 }
 
+// FeedEntryFrequencyCounts returns the 14-day and 90-day published entry counts for a feed.
+func (s *Storage) FeedEntryFrequencyCounts(userID, feedID int64) (model.FeedEntryFrequencyCounts, error) {
+	query := `
+		SELECT
+			COUNT(*) FILTER (WHERE published_at >= now() - interval '14 days'),
+			COUNT(*)
+		FROM
+			entries
+		WHERE
+			user_id = $1 AND
+			feed_id = $2 AND
+			published_at >= now() - interval '90 days' AND
+			published_at <= now()
+	`
+
+	var counts model.FeedEntryFrequencyCounts
+	if err := s.db.QueryRow(query, userID, feedID).Scan(&counts.Count14Days, &counts.Count90Days); err != nil {
+		return model.FeedEntryFrequencyCounts{}, fmt.Errorf(`store: unable to fetch entry frequency counts for feed #%d: %v`, feedID, err)
+	}
+
+	return counts, nil
+}
+
 // FeedByID returns the feed with the given ID.
 func (s *Storage) FeedByID(userID, feedID int64) (*model.Feed, error) {
 	feed, err := s.NewFeedQueryBuilder(userID).

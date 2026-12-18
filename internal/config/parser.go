@@ -19,8 +19,10 @@ import (
 )
 
 type configParser struct {
-	options             *configOptions
-	pollingFrequencySet bool
+	options                 *configOptions
+	pollingFrequencySet     bool
+	entryFreqMinIntervalSet bool
+	entryFreqMaxIntervalSet bool
 }
 
 func NewConfigParser() *configParser {
@@ -141,10 +143,22 @@ func (cp *configParser) postParsing() error {
 		cp.options.options["LISTEN_ADDR"].rawValue = ":" + cp.options.Port()
 	}
 
-	// Default POLLING_FREQUENCY to 15 minutes for the probabilistic entry_frequency scheduler unless explicitly configured.
-	if cp.options.PollingScheduler() == "entry_frequency" && !cp.pollingFrequencySet {
-		cp.options.options["POLLING_FREQUENCY"].parsedDuration = 15 * time.Minute
-		cp.options.options["POLLING_FREQUENCY"].rawValue = "15"
+	// Apply sensible defaults for the Bayesian square-root jittered entry_frequency scheduler
+	// unless explicitly configured by the user.
+	if cp.options.PollingScheduler() == "entry_frequency" {
+		if !cp.pollingFrequencySet {
+			cp.options.options["POLLING_FREQUENCY"].parsedDuration = 2 * time.Minute
+			cp.options.options["POLLING_FREQUENCY"].rawValue = "2"
+		}
+		if !cp.entryFreqMaxIntervalSet && (!cp.entryFreqMinIntervalSet || cp.options.SchedulerEntryFrequencyMinInterval() <= 240*time.Minute) {
+			cp.options.options["SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL"].parsedDuration = 240 * time.Minute
+			cp.options.options["SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL"].rawValue = "240"
+		}
+		if !cp.entryFreqMinIntervalSet {
+			defaultMin := min(15*time.Minute, cp.options.SchedulerEntryFrequencyMaxInterval())
+			cp.options.options["SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL"].parsedDuration = defaultMin
+			cp.options.options["SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL"].rawValue = strconv.Itoa(int(defaultMin.Minutes()))
+		}
 	}
 
 	return nil
@@ -158,8 +172,13 @@ func (cp *configParser) parseLines(lines []string) error {
 		}
 
 		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
-		if key == "POLLING_FREQUENCY" {
+		switch key {
+		case "POLLING_FREQUENCY":
 			cp.pollingFrequencySet = true
+		case "SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL":
+			cp.entryFreqMinIntervalSet = true
+		case "SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL":
+			cp.entryFreqMaxIntervalSet = true
 		}
 		if err := cp.parseLine(key, value); err != nil {
 			return err

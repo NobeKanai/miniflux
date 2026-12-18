@@ -4,6 +4,8 @@
 package model // import "miniflux.app/v2/internal/model"
 
 import (
+	"math"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"testing"
@@ -13,9 +15,17 @@ import (
 )
 
 const (
-	largeWeeklyCount = 10080
-	noRefreshDelay   = 0
+	noRefreshDelay = 0
 )
+
+var (
+	largeEntryCounts = FeedEntryFrequencyCounts{Count14Days: 20160, Count90Days: 129600}
+	zeroEntryCounts  = FeedEntryFrequencyCounts{}
+)
+
+func fixedRand(v float64) func() float64 {
+	return func() float64 { return v }
+}
 
 func TestFeedCategorySetter(t *testing.T) {
 	feed := &Feed{}
@@ -68,6 +78,7 @@ func TestFeedCheckedNow(t *testing.T) {
 }
 
 func checkTargetInterval(t *testing.T, feed *Feed, targetInterval time.Duration, timeBefore time.Time, message string) {
+	t.Helper()
 	if feed.NextCheckAt.Before(timeBefore.Add(targetInterval)) {
 		t.Errorf(`The next_check_at should be after timeBefore + %s`, message)
 	}
@@ -88,7 +99,7 @@ func TestFeedScheduleNextCheckRoundRobinDefault(t *testing.T) {
 
 	timeBefore := time.Now()
 	feed := &Feed{}
-	feed.ScheduleNextCheck(0, noRefreshDelay)
+	feed.ScheduleNextCheck(zeroEntryCounts, noRefreshDelay)
 
 	if feed.NextCheckAt.IsZero() {
 		t.Error(`The next_check_at must be set`)
@@ -111,7 +122,7 @@ func TestFeedScheduleNextCheckRoundRobinWithRefreshDelayAboveMinInterval(t *test
 	timeBefore := time.Now()
 	feed := &Feed{}
 
-	feed.ScheduleNextCheck(0, config.Opts.SchedulerRoundRobinMinInterval()+30)
+	feed.ScheduleNextCheck(zeroEntryCounts, config.Opts.SchedulerRoundRobinMinInterval()+30)
 
 	if feed.NextCheckAt.IsZero() {
 		t.Error(`The next_check_at must be set`)
@@ -134,7 +145,7 @@ func TestFeedScheduleNextCheckRoundRobinWithRefreshDelayBelowMinInterval(t *test
 	timeBefore := time.Now()
 	feed := &Feed{}
 
-	feed.ScheduleNextCheck(0, config.Opts.SchedulerRoundRobinMinInterval()-30)
+	feed.ScheduleNextCheck(zeroEntryCounts, config.Opts.SchedulerRoundRobinMinInterval()-30)
 
 	if feed.NextCheckAt.IsZero() {
 		t.Error(`The next_check_at must be set`)
@@ -157,7 +168,7 @@ func TestFeedScheduleNextCheckRoundRobinWithRefreshDelayAboveMaxInterval(t *test
 	timeBefore := time.Now()
 	feed := &Feed{}
 
-	feed.ScheduleNextCheck(0, config.Opts.SchedulerRoundRobinMaxInterval()+30)
+	feed.ScheduleNextCheck(zeroEntryCounts, config.Opts.SchedulerRoundRobinMaxInterval()+30)
 
 	if feed.NextCheckAt.IsZero() {
 		t.Error(`The next_check_at must be set`)
@@ -182,7 +193,7 @@ func TestFeedScheduleNextCheckRoundRobinMinInterval(t *testing.T) {
 
 	timeBefore := time.Now()
 	feed := &Feed{}
-	feed.ScheduleNextCheck(0, noRefreshDelay)
+	feed.ScheduleNextCheck(zeroEntryCounts, noRefreshDelay)
 
 	if feed.NextCheckAt.IsZero() {
 		t.Error(`The next_check_at must be set`)
@@ -192,163 +203,132 @@ func TestFeedScheduleNextCheckRoundRobinMinInterval(t *testing.T) {
 	checkTargetInterval(t, feed, expectedInterval, timeBefore, "TestFeedScheduleNextCheckRoundRobinMinInterval")
 }
 
-func TestFeedScheduleNextCheckEntryFrequencyMaxInterval(t *testing.T) {
-	maxInterval := 5
-	minInterval := 1
-	os.Clearenv()
-	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", strconv.Itoa(maxInterval))
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", strconv.Itoa(minInterval))
+func TestFeedEntryFrequencyCountsAddEntries(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	counts := FeedEntryFrequencyCounts{Count14Days: 2, Count90Days: 5}
 
-	var err error
-	parser := config.NewConfigParser()
-	config.Opts, err = parser.ParseEnvironmentVariables()
-	if err != nil {
-		t.Fatalf(`Parsing failure: %v`, err)
+	entries := Entries{
+		nil,
+		{Date: now.Add(2 * time.Hour)},        // future-dated -> ignored
+		{Date: now.Add(-1 * time.Hour)},       // within 14d -> both
+		{Date: now.Add(-14 * 24 * time.Hour)}, // exact 14d boundary -> both
+		{Date: now.Add(-15 * 24 * time.Hour)}, // 15d old (e.g. delayed like-threshold tweet) -> 90d only
+		{Date: now.Add(-90 * 24 * time.Hour)}, // exact 90d boundary -> 90d only
+		{Date: now.Add(-91 * 24 * time.Hour)}, // older than 90d -> ignored
 	}
 
-	timeBefore := time.Now()
-	feed := &Feed{}
-	// Use a very small weekly count to trigger the max interval
-	weeklyCount := 1
-	feed.ScheduleNextCheck(weeklyCount, noRefreshDelay)
+	counts.AddEntries(entries, now)
 
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
+	if counts.Count14Days != 4 {
+		t.Fatalf("Expected Count14Days=4, got %d", counts.Count14Days)
 	}
-
-	targetInterval := time.Duration(maxInterval) * time.Minute
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "entry frequency max interval")
-}
-
-func TestFeedScheduleNextCheckEntryFrequencyMaxIntervalZeroWeeklyCount(t *testing.T) {
-	maxInterval := 5
-	minInterval := 1
-	os.Clearenv()
-	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", strconv.Itoa(maxInterval))
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", strconv.Itoa(minInterval))
-
-	var err error
-	parser := config.NewConfigParser()
-	config.Opts, err = parser.ParseEnvironmentVariables()
-	if err != nil {
-		t.Fatalf(`Parsing failure: %v`, err)
-	}
-
-	timeBefore := time.Now()
-	feed := &Feed{}
-	// Use a very small weekly count to trigger the max interval
-	weeklyCount := 0
-	feed.ScheduleNextCheck(weeklyCount, noRefreshDelay)
-
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
-	}
-
-	targetInterval := time.Duration(maxInterval) * time.Minute
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "entry frequency max interval")
-}
-
-func TestFeedScheduleNextCheckEntryFrequencyMinInterval(t *testing.T) {
-	maxInterval := 500
-	minInterval := 100
-	os.Clearenv()
-	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", strconv.Itoa(maxInterval))
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", strconv.Itoa(minInterval))
-
-	var err error
-	parser := config.NewConfigParser()
-	config.Opts, err = parser.ParseEnvironmentVariables()
-	if err != nil {
-		t.Fatalf(`Parsing failure: %v`, err)
-	}
-
-	timeBefore := time.Now()
-	feed := &Feed{}
-	// Use a very large weekly count to trigger the min interval
-	weeklyCount := largeWeeklyCount
-	feed.ScheduleNextCheck(weeklyCount, noRefreshDelay)
-
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
-	}
-
-	targetInterval := time.Duration(minInterval) * time.Minute
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "entry frequency min interval")
-}
-
-func TestFeedScheduleNextCheckEntryFrequencyFactor(t *testing.T) {
-	factor := 2
-	os.Clearenv()
-	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_FACTOR", strconv.Itoa(factor))
-
-	var err error
-	parser := config.NewConfigParser()
-	config.Opts, err = parser.ParseEnvironmentVariables()
-	if err != nil {
-		t.Fatalf(`Parsing failure: %v`, err)
-	}
-
-	timeBefore := time.Now()
-	feed := &Feed{}
-	weeklyCount := 7
-	feed.ScheduleNextCheck(weeklyCount, noRefreshDelay)
-
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
-	}
-
-	targetInterval := config.Opts.SchedulerEntryFrequencyMaxInterval() / time.Duration(factor)
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "factor * count")
-}
-
-func TestFeedScheduleNextCheckEntryFrequencySmallNewTTL(t *testing.T) {
-	// If the feed has a TTL defined, we use it to make sure we don't check it too often.
-	maxInterval := 500
-	minInterval := 100
-	os.Clearenv()
-	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", strconv.Itoa(maxInterval))
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", strconv.Itoa(minInterval))
-
-	var err error
-	parser := config.NewConfigParser()
-	config.Opts, err = parser.ParseEnvironmentVariables()
-	if err != nil {
-		t.Fatalf(`Parsing failure: %v`, err)
-	}
-
-	timeBefore := time.Now()
-	feed := &Feed{}
-	// Use a very large weekly count to trigger the min interval
-	weeklyCount := largeWeeklyCount
-	// TTL is smaller than minInterval.
-	newTTL := time.Duration(minInterval) * time.Minute / 2
-	feed.ScheduleNextCheck(weeklyCount, newTTL)
-
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
-	}
-
-	targetInterval := time.Duration(minInterval) * time.Minute
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "entry frequency min interval")
-
-	if feed.NextCheckAt.Before(timeBefore.Add(newTTL)) {
-		t.Error(`The next_check_at should be after timeBefore + TTL`)
+	if counts.Count90Days != 9 {
+		t.Fatalf("Expected Count90Days=9, got %d", counts.Count90Days)
 	}
 }
 
-func TestFeedScheduleNextCheckEntryFrequencyLargeNewTTL(t *testing.T) {
-	// If the feed has a TTL defined, we use it to make sure we don't check it too often.
-	maxInterval := 500
-	minInterval := 100
+func TestEstimateDailyEntryRate(t *testing.T) {
+	const eps = 1e-9
+
+	t.Run("zero counts uses Bayesian prior", func(t *testing.T) {
+		got := estimateDailyEntryRate(zeroEntryCounts)
+		want := entryFreqPriorAlpha / (entryFreqPriorBetaDays + entryFreqShortWindowDays)
+		if math.Abs(got-want) > eps {
+			t.Fatalf("got %.9f, want %.9f", got, want)
+		}
+	})
+
+	t.Run("sanitizes negative or inconsistent counts", func(t *testing.T) {
+		gotNeg := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: -5, Count90Days: -10})
+		wantZero := estimateDailyEntryRate(zeroEntryCounts)
+		if math.Abs(gotNeg-wantZero) > eps {
+			t.Fatalf("negative counts: got %.9f, want %.9f", gotNeg, wantZero)
+		}
+
+		// Count14Days > Count90Days should still treat Count90Days >= Count14Days.
+		gotInconsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 10, Count90Days: 2})
+		wantConsistent := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 10, Count90Days: 10})
+		if math.Abs(gotInconsistent-wantConsistent) > eps {
+			t.Fatalf("inconsistent counts: got %.9f, want %.9f", gotInconsistent, wantConsistent)
+		}
+	})
+
+	t.Run("reacts rapidly to recent 14-day burst on previously quiet feed", func(t *testing.T) {
+		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 14})
+		want14 := (entryFreqPriorAlpha + 14.0) / (entryFreqPriorBetaDays + 14.0)
+		if math.Abs(rate-want14) > eps {
+			t.Fatalf("got %.9f, want 14-day rate %.9f", rate, want14)
+		}
+	})
+
+	t.Run("retains 90-day rate when feed has delayed or temporarily quiet 14-day window", func(t *testing.T) {
+		// 30 posts in the past 90 days, 0 in the last 14 days (e.g., delayed-appearance or biweekly gap).
+		rate := estimateDailyEntryRate(FeedEntryFrequencyCounts{Count14Days: 0, Count90Days: 30})
+		want90 := (entryFreqPriorAlpha + 30.0) / (entryFreqPriorBetaDays + 90.0)
+		if math.Abs(rate-want90) > eps {
+			t.Fatalf("got %.9f, want 90-day rate %.9f", rate, want90)
+		}
+	})
+}
+
+func TestCalculateEntryFrequencyBaseIntervalMonotonicAndSquareRoot(t *testing.T) {
+	minInterval := 15 * time.Minute
+	maxInterval := 240 * time.Minute
+
+	scenarios := []struct {
+		name   string
+		counts FeedEntryFrequencyCounts
+	}{
+		{"25/day", FeedEntryFrequencyCounts{Count14Days: 350, Count90Days: 2250}},
+		{"10/day", FeedEntryFrequencyCounts{Count14Days: 140, Count90Days: 900}},
+		{"3/day", FeedEntryFrequencyCounts{Count14Days: 42, Count90Days: 270}},
+		{"1/day", FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 90}},
+		{"2/week", FeedEntryFrequencyCounts{Count14Days: 4, Count90Days: 26}},
+		{"1/week", FeedEntryFrequencyCounts{Count14Days: 2, Count90Days: 13}},
+		{"1/month", FeedEntryFrequencyCounts{Count14Days: 0, Count90Days: 3}},
+		{"0/90d", zeroEntryCounts},
+	}
+
+	var prev time.Duration
+	for i, s := range scenarios {
+		interval := calculateEntryFrequencyBaseInterval(s.counts, 1, minInterval, maxInterval)
+		if interval < minInterval || interval > maxInterval {
+			t.Fatalf("%s: interval %v outside [%v, %v]", s.name, interval, minInterval, maxInterval)
+		}
+		if i > 0 && interval < prev {
+			t.Fatalf("expected non-decreasing intervals as frequency drops: %s (%v) < %s (%v)",
+				s.name, interval, scenarios[i-1].name, prev)
+		}
+		prev = interval
+	}
+
+	// Verify Sia et al. square-root scaling: factor=4 should halve base interval relative to factor=1.
+	dailyCounts := FeedEntryFrequencyCounts{Count14Days: 14, Count90Days: 90}
+	t1 := calculateEntryFrequencyBaseInterval(dailyCounts, 1, minInterval, maxInterval)
+	t4 := calculateEntryFrequencyBaseInterval(dailyCounts, 4, minInterval, maxInterval)
+	ratio := float64(t1) / float64(t4)
+	if math.Abs(ratio-2.0) > 1e-6 {
+		t.Fatalf("expected factor=4 to halve base interval (ratio=2.0), got %.6f (t1=%v, t4=%v)", ratio, t1, t4)
+	}
+
+	// Verify sparse (1-2/month) and 3-month silent feeds clamp to maxInterval (4h).
+	for _, sparse := range []FeedEntryFrequencyCounts{
+		{Count14Days: 0, Count90Days: 3},
+		{Count14Days: 0, Count90Days: 1},
+		zeroEntryCounts,
+	} {
+		got := calculateEntryFrequencyBaseInterval(sparse, 1, minInterval, maxInterval)
+		if got != maxInterval {
+			t.Fatalf("expected sparse/silent feed %+v to clamp to maxInterval %v, got %v", sparse, maxInterval, got)
+		}
+	}
+}
+
+func TestFeedScheduleNextCheckEntryFrequencyBoundsAndJitter(t *testing.T) {
 	os.Clearenv()
 	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", strconv.Itoa(maxInterval))
-	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", strconv.Itoa(minInterval))
+	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MIN_INTERVAL", "15")
+	os.Setenv("SCHEDULER_ENTRY_FREQUENCY_MAX_INTERVAL", "240")
 
 	var err error
 	parser := config.NewConfigParser()
@@ -357,22 +337,176 @@ func TestFeedScheduleNextCheckEntryFrequencyLargeNewTTL(t *testing.T) {
 		t.Fatalf(`Parsing failure: %v`, err)
 	}
 
-	timeBefore := time.Now()
-	feed := &Feed{}
-	// Use a very large weekly count to trigger the min interval
-	weeklyCount := largeWeeklyCount
-	// TTL is larger than minInterval.
-	newTTL := time.Duration(minInterval) * time.Minute * 2
-	feed.ScheduleNextCheck(weeklyCount, newTTL)
+	minInterval := 15 * time.Minute
+	maxInterval := 240 * time.Minute
 
-	if feed.NextCheckAt.IsZero() {
-		t.Error(`The next_check_at must be set`)
+	t.Run("dormant feed spans [0.5*max, 1.5*max] without pile-up at max", func(t *testing.T) {
+		feed := &Feed{}
+		low := feed.scheduleNextCheck(zeroEntryCounts, noRefreshDelay, fixedRand(0.0))
+		mid := feed.scheduleNextCheck(zeroEntryCounts, noRefreshDelay, fixedRand(0.5))
+		high := feed.scheduleNextCheck(zeroEntryCounts, noRefreshDelay, fixedRand(1.0))
+
+		if low != maxInterval/2 {
+			t.Fatalf("expected lower jitter bound %v, got %v", maxInterval/2, low)
+		}
+		if mid != maxInterval {
+			t.Fatalf("expected midpoint %v, got %v", maxInterval, mid)
+		}
+		if high != (maxInterval*3)/2 {
+			t.Fatalf("expected upper jitter bound %v, got %v", (maxInterval*3)/2, high)
+		}
+	})
+
+	t.Run("high volume feed never drops below minInterval under downward jitter", func(t *testing.T) {
+		feed := &Feed{}
+		low := feed.scheduleNextCheck(largeEntryCounts, noRefreshDelay, fixedRand(0.0))
+		mid := feed.scheduleNextCheck(largeEntryCounts, noRefreshDelay, fixedRand(0.5))
+		high := feed.scheduleNextCheck(largeEntryCounts, noRefreshDelay, fixedRand(1.0))
+
+		if low != minInterval {
+			t.Fatalf("expected lower bound clamped at minInterval %v, got %v", minInterval, low)
+		}
+		if mid != minInterval {
+			t.Fatalf("expected midpoint %v, got %v", minInterval, mid)
+		}
+		if high != (minInterval*3)/2 {
+			t.Fatalf("expected upper bound %v, got %v", (minInterval*3)/2, high)
+		}
+	})
+
+	t.Run("refreshDelay (TTL/Retry-After) is never violated by downward jitter", func(t *testing.T) {
+		feed := &Feed{}
+		refreshDelay := 90 * time.Minute
+
+		low := feed.scheduleNextCheck(largeEntryCounts, refreshDelay, fixedRand(0.0))
+		mid := feed.scheduleNextCheck(largeEntryCounts, refreshDelay, fixedRand(0.5))
+		high := feed.scheduleNextCheck(largeEntryCounts, refreshDelay, fixedRand(1.0))
+
+		if low != refreshDelay {
+			t.Fatalf("expected downward jitter to respect refreshDelay floor %v, got %v", refreshDelay, low)
+		}
+		if mid != refreshDelay {
+			t.Fatalf("expected midpoint %v, got %v", refreshDelay, mid)
+		}
+		if high != (refreshDelay*3)/2 {
+			t.Fatalf("expected upper bound %v, got %v", (refreshDelay*3)/2, high)
+		}
+	})
+
+	t.Run("refreshDelay above maxInterval is bounded by maxInterval before jitter", func(t *testing.T) {
+		feed := &Feed{}
+		hugeDelay := 48 * time.Hour
+
+		low := feed.scheduleNextCheck(largeEntryCounts, hugeDelay, fixedRand(0.0))
+		high := feed.scheduleNextCheck(largeEntryCounts, hugeDelay, fixedRand(1.0))
+
+		if low != maxInterval {
+			t.Fatalf("expected floor clamped to maxInterval %v, got %v", maxInterval, low)
+		}
+		if high != (maxInterval*3)/2 {
+			t.Fatalf("expected upper bound %v, got %v", (maxInterval*3)/2, high)
+		}
+	})
+
+	t.Run("out-of-range random inputs clamp cleanly", func(t *testing.T) {
+		feed := &Feed{}
+		under := feed.scheduleNextCheck(zeroEntryCounts, noRefreshDelay, fixedRand(-5.0))
+		over := feed.scheduleNextCheck(zeroEntryCounts, noRefreshDelay, fixedRand(5.0))
+
+		if under != maxInterval/2 {
+			t.Fatalf("expected negative rand clamped to 0.5x (%v), got %v", maxInterval/2, under)
+		}
+		if over != (maxInterval*3)/2 {
+			t.Fatalf("expected >1 rand clamped to 1.5x (%v), got %v", (maxInterval*3)/2, over)
+		}
+	})
+}
+
+func TestFeedScheduleNextCheckEntryFrequencyJitterMeanAndDesynchronization(t *testing.T) {
+	os.Clearenv()
+	os.Setenv("POLLING_SCHEDULER", "entry_frequency")
+
+	var err error
+	parser := config.NewConfigParser()
+	config.Opts, err = parser.ParseEnvironmentVariables()
+	if err != nil {
+		t.Fatalf(`Parsing failure: %v`, err)
 	}
 
-	targetInterval := newTTL
-	checkTargetInterval(t, feed, targetInterval, timeBefore, "TTL")
+	// Deterministic PRNG so the simulation is reproducible and never flakes.
+	rng := rand.New(rand.NewPCG(42, 1337))
+	maxInterval := config.Opts.SchedulerEntryFrequencyMaxInterval() // 240m default
+	sparseCounts := FeedEntryFrequencyCounts{Count14Days: 0, Count90Days: 2}
 
-	if feed.NextCheckAt.Before(timeBefore.Add(time.Minute * time.Duration(minInterval))) {
-		t.Error(`The next_check_at should be after timeBefore + entry frequency min interval`)
-	}
+	t.Run("unbiased mean equals target interval with uniform spread", func(t *testing.T) {
+		const samples = 2000
+		var sum time.Duration
+		belowThreeHours := 0
+		aboveFiveHours := 0
+		feed := &Feed{}
+
+		for range samples {
+			d := feed.scheduleNextCheck(sparseCounts, noRefreshDelay, rng.Float64)
+			if d < maxInterval/2 || d > (maxInterval*3)/2 {
+				t.Fatalf("interval %v out of expected jitter range [%v, %v]", d, maxInterval/2, (maxInterval*3)/2)
+			}
+			sum += d
+			if d < 3*time.Hour {
+				belowThreeHours++
+			}
+			if d > 5*time.Hour {
+				aboveFiveHours++
+			}
+		}
+
+		mean := sum / samples
+		diff := mean - maxInterval
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > maxInterval/20 { // within 5% of 4h
+			t.Fatalf("expected sample mean near %v, got %v", maxInterval, mean)
+		}
+		if belowThreeHours < samples/6 || aboveFiveHours < samples/6 {
+			t.Fatalf("expected uniform spread across [2h, 6h], got <3h=%d, >5h=%d out of %d",
+				belowThreeHours, aboveFiveHours, samples)
+		}
+	})
+
+	t.Run("120 identical same-domain feeds starting simultaneously desynchronize cleanly", func(t *testing.T) {
+		const (
+			numFeeds   = 120
+			cycles     = 10
+			bucketSize = 2 * time.Minute // matches default POLLING_FREQUENCY=2m
+		)
+
+		// All 120 feeds start synchronized at t = 0 (worst-case thundering herd).
+		feedTimes := make([]time.Duration, numFeeds)
+		feed := &Feed{}
+		for i := range numFeeds {
+			var tNow time.Duration
+			for range cycles {
+				tNow += feed.scheduleNextCheck(sparseCounts, noRefreshDelay, rng.Float64)
+			}
+			feedTimes[i] = tNow
+		}
+
+		// Measure peak concurrency per 2-minute dispatch slot across the 10th-cycle arrival times.
+		buckets := make(map[int64]int)
+		maxPerBucket := 0
+		for _, ts := range feedTimes {
+			b := int64(ts / bucketSize)
+			buckets[b]++
+			if buckets[b] > maxPerBucket {
+				maxPerBucket = buckets[b]
+			}
+		}
+
+		// Without jitter, all 120 feeds would collide in 1 single bucket (maxPerBucket == 120).
+		// With Floyd-Jacobson jitter, arrivals spread over ~24+ hours (expected <1 per 2m bucket).
+		if maxPerBucket > 5 {
+			t.Fatalf("feeds failed to desynchronize: max %d feeds collided in a single %v slot (out of %d)",
+				maxPerBucket, bucketSize, numFeeds)
+		}
+	})
 }

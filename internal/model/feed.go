@@ -6,10 +6,37 @@ package model // import "miniflux.app/v2/internal/model"
 import (
 	"fmt"
 	"io"
+	"math"
+	"math/rand/v2"
 	"time"
 
 	"miniflux.app/v2/internal/config"
 )
+
+// FeedEntryFrequencyCounts holds recent entry counts used by the entry_frequency scheduler.
+type FeedEntryFrequencyCounts struct {
+	Count14Days int
+	Count90Days int
+}
+
+// AddEntries increments the 14-day and 90-day counts for newly ingested entries whose
+// publication timestamps fall within each window (ignoring future-dated entries).
+func (c *FeedEntryFrequencyCounts) AddEntries(entries Entries, now time.Time) {
+	cutoff14 := now.Add(-time.Duration(entryFreqShortWindowDays) * 24 * time.Hour)
+	cutoff90 := now.Add(-time.Duration(entryFreqLongWindowDays) * 24 * time.Hour)
+
+	for _, entry := range entries {
+		if entry == nil || entry.Date.After(now) {
+			continue
+		}
+		if !entry.Date.Before(cutoff90) {
+			c.Count90Days++
+			if !entry.Date.Before(cutoff14) {
+				c.Count14Days++
+			}
+		}
+	}
+}
 
 // List of supported schedulers.
 const (
@@ -121,31 +148,83 @@ func (f *Feed) CheckedNow() {
 	}
 }
 
-// ScheduleNextCheck set "next_check_at" of a feed based on the scheduler selected from the configuration.
-func (f *Feed) ScheduleNextCheck(weeklyCount int, refreshDelay time.Duration) time.Duration {
-	// Default to the global config Polling Frequency.
-	interval := config.Opts.SchedulerRoundRobinMinInterval()
+// Empirical Bayes Gamma-Poisson prior and Sia et al. (IEEE TKDE 2007)
+// square-root allocation constants for the entry_frequency scheduler.
+const (
+	entryFreqPriorAlpha        = 0.25 // Pseudo-count of entries
+	entryFreqPriorBetaDays     = 7.0  // Pseudo-observation window in days
+	entryFreqShortWindowDays   = 14.0
+	entryFreqLongWindowDays    = 90.0
+	entryFreqSqrtScaleHours    = 1.2 // Target mean interval at 1 entry/day (~72 min)
+	entryFreqJitterMinFactor   = 0.5 // Floyd & Jacobson (ToN 1994) uniform jitter [0.5T, 1.5T]
+	entryFreqJitterSpreadRange = 1.0
+)
 
+// estimateDailyEntryRate returns the Empirical Bayes posterior mean daily publishing rate
+// taking the maximum of the 14-day (fast-reacting) and 90-day (long-horizon) estimators.
+func estimateDailyEntryRate(counts FeedEntryFrequencyCounts) float64 {
+	count14 := max(0, counts.Count14Days)
+	count90 := max(count14, counts.Count90Days)
+
+	rate14 := (entryFreqPriorAlpha + float64(count14)) / (entryFreqPriorBetaDays + entryFreqShortWindowDays)
+	rate90 := (entryFreqPriorAlpha + float64(count90)) / (entryFreqPriorBetaDays + entryFreqLongWindowDays)
+	return max(rate14, rate90)
+}
+
+// calculateEntryFrequencyBaseInterval computes the unjittered target interval using the
+// Sia et al. (IEEE TKDE 2007) square-root allocation law clamped to [minInterval, maxInterval].
+func calculateEntryFrequencyBaseInterval(counts FeedEntryFrequencyCounts, factor int, minInterval, maxInterval time.Duration) time.Duration {
+	if factor < 1 {
+		factor = 1
+	}
+
+	dailyRate := estimateDailyEntryRate(counts)
+	targetHours := entryFreqSqrtScaleHours / math.Sqrt(dailyRate*float64(factor))
+	interval := time.Duration(targetHours * float64(time.Hour))
+	interval = min(interval, maxInterval)
+	interval = max(interval, minInterval)
+	return interval
+}
+
+// ScheduleNextCheck sets "next_check_at" of a feed based on the scheduler selected from the configuration.
+func (f *Feed) ScheduleNextCheck(counts FeedEntryFrequencyCounts, refreshDelay time.Duration) time.Duration {
+	return f.scheduleNextCheck(counts, refreshDelay, rand.Float64)
+}
+
+func (f *Feed) scheduleNextCheck(counts FeedEntryFrequencyCounts, refreshDelay time.Duration, randFloat func() float64) time.Duration {
 	if config.Opts.PollingScheduler() == SchedulerEntryFrequency {
-		if weeklyCount <= 0 {
-			interval = config.Opts.SchedulerEntryFrequencyMaxInterval()
-		} else {
-			interval = (7 * 24 * time.Hour) / time.Duration(weeklyCount*config.Opts.SchedulerEntryFrequencyFactor())
-			interval = min(interval, config.Opts.SchedulerEntryFrequencyMaxInterval())
-			interval = max(interval, config.Opts.SchedulerEntryFrequencyMinInterval())
-		}
+		minInterval := config.Opts.SchedulerEntryFrequencyMinInterval()
+		maxInterval := config.Opts.SchedulerEntryFrequencyMaxInterval()
+
+		interval := calculateEntryFrequencyBaseInterval(
+			counts,
+			config.Opts.SchedulerEntryFrequencyFactor(),
+			minInterval,
+			maxInterval,
+		)
+
+		// Respect RSS TTL, Retry-After, Cache-Control, and Expires hints (bounded by maxInterval).
+		clampedRefreshDelay := min(max(refreshDelay, 0), maxInterval)
+		interval = max(interval, clampedRefreshDelay)
+		interval = min(interval, maxInterval)
+
+		// Apply Floyd & Jacobson (1994) uniform multiplicative jitter [0.5T, 1.5T] to prevent
+		// phase-locking across feeds with similar update patterns, while never violating
+		// minInterval or an explicit server refreshDelay.
+		u := min(max(randFloat(), 0.0), 1.0)
+		jitterFactor := entryFreqJitterMinFactor + u*entryFreqJitterSpreadRange
+		jittered := time.Duration(float64(interval) * jitterFactor)
+		floor := max(minInterval, clampedRefreshDelay)
+		interval = max(jittered, floor)
+
+		f.NextCheckAt = time.Now().Add(interval)
+		return interval
 	}
 
-	// Use the RSS TTL field, Retry-After, Cache-Control or Expires HTTP headers if defined.
+	// Default round_robin scheduler.
+	interval := config.Opts.SchedulerRoundRobinMinInterval()
 	interval = max(interval, refreshDelay)
-
-	// Limit the max interval value for misconfigured feeds.
-	switch config.Opts.PollingScheduler() {
-	case SchedulerRoundRobin:
-		interval = min(interval, config.Opts.SchedulerRoundRobinMaxInterval())
-	case SchedulerEntryFrequency:
-		interval = min(interval, config.Opts.SchedulerEntryFrequencyMaxInterval())
-	}
+	interval = min(interval, config.Opts.SchedulerRoundRobinMaxInterval())
 
 	f.NextCheckAt = time.Now().Add(interval)
 	return interval
