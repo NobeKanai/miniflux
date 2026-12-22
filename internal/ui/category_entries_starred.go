@@ -34,8 +34,8 @@ func (h *handler) showCategoryEntriesStarredPage(w http.ResponseWriter, r *http.
 
 	entries, count, err := h.store.NewEntryQueryBuilder(user.ID).
 		WithCategoryID(category.ID).
-		WithSorting(user.EntryOrder, user.EntryDirection).
-		WithSorting("id", user.EntryDirection).
+		WithSorting(user.EntryOrder, "DESC").
+		WithSorting("id", "DESC").
 		WithStarred(true).
 		WithoutContent().
 		WithOffset(offset).

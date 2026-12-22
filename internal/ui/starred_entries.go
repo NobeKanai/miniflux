@@ -22,8 +22,8 @@ func (h *handler) showStarredPage(w http.ResponseWriter, r *http.Request) {
 
 	entries, count, err := h.store.NewEntryQueryBuilder(user.ID).
 		WithStarred(true).
-		WithSorting(user.EntryOrder, user.EntryDirection).
-		WithSorting("id", user.EntryDirection).
+		WithSorting(user.EntryOrder, "DESC").
+		WithSorting("id", "DESC").
 		WithOffset(offset).
 		WithLimit(user.EntriesPerPage).
 		WithoutContent().

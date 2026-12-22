@@ -34,8 +34,8 @@ func (h *handler) showFeedEntriesStarredPage(w http.ResponseWriter, r *http.Requ
 
 	entries, count, err := h.store.NewEntryQueryBuilder(user.ID).
 		WithFeedID(feed.ID).
-		WithSorting(user.EntryOrder, user.EntryDirection).
-		WithSorting("id", user.EntryDirection).
+		WithSorting(user.EntryOrder, "DESC").
+		WithSorting("id", "DESC").
 		WithStarred(true).
 		WithoutContent().
 		WithOffset(offset).
